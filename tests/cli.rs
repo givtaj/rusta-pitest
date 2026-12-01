@@ -654,16 +654,23 @@ fn wizard_post_retries_json_and_uses_the_exact_expected_status() {
         };
         respond(stream, status, b"{}");
     });
-    let json = "{ \"name\": \"roots\", \"enabled\": true }";
-    let input = format!("4\n{}/items\n{{invalid}}\n{json}\n\n\n201\ny\n", server.url);
-    let success = run_with_input(&["wizard"], &input);
-    let unexpected_status = run_with_input(&["wizard"], &input);
+    let json = r#"{ "name": "private-é", "enabled": true }"#;
+    let input = format!(
+        "4\n{}/items?token=private-query\n{{invalid}}\n{json}\n\n\n201\n",
+        server.url
+    );
+    let success = run_with_input(&["wizard"], &format!("{input}y\n"));
+    let unexpected_status = run_with_input(&["wizard"], &format!("{input}yes\n"));
+    let safe_url = format!("POST {}/items", server.url);
     let requests = server.finish();
     assert_report(
         &success,
         0,
         &[
             "Requests: 1",
+            &safe_url,
+            "Query: present (redacted)",
+            &format!("JSON body: {} bytes", json.len()),
             "Succeeded: 1",
             "Unexpected status: 0",
             "Latency samples: 1",
@@ -674,10 +681,14 @@ fn wizard_post_retries_json_and_uses_the_exact_expected_status() {
         1,
         &["Requests: 1", "Succeeded: 0", "Unexpected status: 1"],
     );
+    for output in [&success, &unexpected_status] {
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(!stdout.contains("private-query") && !stdout.contains("private-é"));
+    }
     assert_eq!(requests.len(), 2);
     for request in requests {
         assert_eq!(request.method, "POST");
-        assert_eq!(request.path, "/items");
+        assert_eq!(request.path, "/items?token=private-query");
         assert_eq!(request.body, json.as_bytes());
         assert!(
             request
@@ -692,14 +703,19 @@ fn wizard_post_retries_json_and_uses_the_exact_expected_status() {
 fn wizard_cancellation_and_eof_at_confirmation_never_connect() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    for (target, body) in [("3", ""), ("4", "\n")] {
+    let host = listener.local_addr().unwrap();
+    let url =
+        format!("http://private-user:private-pass@{host}/items?key=private-query#private-fragment");
+    for (target, body) in [("3", ""), ("4", "\"private-body\"\n")] {
         for confirmation in ["n\n", "q\n", "", " ", "\t", "\r", "y", "yes", " y "] {
             let input = format!("{target}\n{url}\n{body}\n100\n\n{confirmation}");
             let output = run_with_input(&["wizard"], &input);
             assert_eq!(output.status.code(), Some(0), "{output:?}");
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(stdout.contains(&format!("http://{host}/items")));
+            assert!(!stdout.contains("private-"));
             assert!(
-                String::from_utf8_lossy(&output.stdout).contains("Cancelled."),
+                stdout.contains("Cancelled."),
                 "cancellation needs an explanation: {output:?}"
             );
             assert_eq!(
@@ -712,7 +728,7 @@ fn wizard_cancellation_and_eof_at_confirmation_never_connect() {
 }
 
 #[test]
-fn wizard_completed_blank_confirmation_accepts_defaults_for_lf_and_crlf() {
+fn wizard_completed_blank_confirmation_cancels_only_custom_post_for_lf_and_crlf() {
     for newline in ["\n", "\r\n"] {
         for target in ["3", "4", "5", "6"] {
             let server = Server::start(|_, stream| respond(stream, "200 OK", b"{}"));
@@ -726,8 +742,16 @@ fn wizard_completed_blank_confirmation_accepts_defaults_for_lf_and_crlf() {
             .replace('\n', newline);
             let output = run_with_input(&["wizard"], &input);
             assert_eq!(output.status.code(), Some(0), "{output:?}");
-            assert!(!String::from_utf8_lossy(&output.stdout).contains("Cancelled."));
-            assert_eq!(server.finish().len(), if target == "6" { 4 } else { 1 });
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout).contains("Cancelled."),
+                target == "4"
+            );
+            let expected_requests = match target {
+                "4" => 0,
+                "6" => 4,
+                _ => 1,
+            };
+            assert_eq!(server.finish().len(), expected_requests);
         }
     }
 }
