@@ -4,7 +4,7 @@ use reqwest::Method;
 
 use crate::{
     catalogue::{ROOTS_BASE_URL, ROOTS_TARGETS, parse_base_url, parse_target},
-    cli::{Options, RunOptions, parse_json, parse_status, parse_url},
+    cli::{Options, RunOptions, parse_json, parse_status, parse_url, redacted_url},
 };
 
 pub enum Request {
@@ -191,7 +191,10 @@ fn configure(out: &mut impl Write) -> Result<Request, PromptError> {
         },
     };
     writeln!(out, "\nReady to run:")?;
-    writeln!(out, "  {method} {}", options.url)?;
+    writeln!(out, "  {method} {}", redacted_url(&options.url))?;
+    if options.url.query().is_some() {
+        writeln!(out, "  Query: present (redacted)")?;
+    }
     if let Some(duration_secs) = duration_secs {
         writeln!(out, "  Duration: {duration_secs} seconds")?;
         writeln!(out, "  Concurrency: {concurrency}")?;
@@ -210,11 +213,12 @@ fn configure(out: &mut impl Write) -> Result<Request, PromptError> {
         expect_status.map_or_else(|| "2xx".into(), |status| status.to_string())
     )?;
     if let Some(body) = &json {
-        writeln!(out, "  JSON body: {body}")?;
+        writeln!(out, "  JSON body: {} bytes", body.len())?;
     } else if method == Method::POST {
         writeln!(out, "  Body: empty")?;
     }
-    let confirmed = ask(out, "Run? (y/n)", Some("y"), |input| {
+    let default_confirmation = if method == Method::POST { "n" } else { "y" };
+    let confirmed = ask(out, "Run? (y/n)", Some(default_confirmation), |input| {
         if input.eq_ignore_ascii_case("y") || input.eq_ignore_ascii_case("yes") {
             Ok(true)
         } else if input.eq_ignore_ascii_case("n") || input.eq_ignore_ascii_case("no") {

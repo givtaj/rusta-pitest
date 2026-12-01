@@ -228,9 +228,14 @@ The SleepAPI profile compares all four waiting endpoints with the same scenario.
 Every path then offers one request or a benchmark by request count or duration,
 followed by timeout, expected status and a final review.
 
-Press Enter to accept the displayed defaults. Type `q` at any prompt, answer
-`n` at the final review, or close input to cancel without sending requests.
-An actual blank line accepts a default; end-of-input cancels.
+In the current source build, the final review omits URL credentials, the query
+string, and the fragment. It shows the byte count of a supplied JSON body.
+For a custom POST, enter `y` or `yes` to send it. Pressing Enter cancels.
+
+The published alpha.9 binary displays the full URL and supplied JSON body in
+the final review. Enter confirms a custom POST in that version. Type `n` at
+the review to cancel. In both versions, typing `q` at any prompt or closing
+input also cancels.
 
 The Roots shortcuts use `http://127.0.0.1:4301`. Use the catalogue's base-origin
 prompt or a custom URL for a different host or port. You can also open the wizard

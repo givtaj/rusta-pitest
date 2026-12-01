@@ -114,14 +114,9 @@ pub async fn run_with_contract(
         u32::from(options.concurrency).min(options.requests)
     };
     // Reports omit credentials, query tokens, fragments, and request bodies.
-    let mut report_url = url.clone();
-    let _ = report_url.set_username("");
-    let _ = report_url.set_password(None);
-    report_url.set_query(None);
-    report_url.set_fragment(None);
     let request_metadata = serde_json::json!({
         "method": method.as_str(),
-        "url": report_url.as_str(),
+        "url": crate::cli::redacted_url(&url).as_str(),
         "query_redacted": url.query().is_some(),
         "body_bytes": json.as_ref().map_or(0, String::len),
     });

@@ -263,6 +263,11 @@ def main():
             run(["catalogue"])
             run(["profile", "sleepapi", "--dry-run"])
             run(["wizard"], stdin="q\n")
+            cancelled = run(["wizard", "--output", "cancelled-post.json"],
+                            stdin=f'4\n{origin}/wizard?token=wizard-query-marker\n"wizard-body-marker"\n\n\n\n\n')
+            assert "Cancelled." in cancelled.stdout and "Query: present (redacted)" in cancelled.stdout
+            assert "wizard-query-marker" not in cancelled.stdout and "wizard-body-marker" not in cancelled.stdout
+            assert not (directory / "cancelled-post.json").exists()
             for partial in (" ", "\t", "y", "yes"):
                 cancelled = run(["wizard"], stdin=f"3\n{origin}/wizard-must-not-run\n\n\n\n{partial}")
                 assert "Cancelled." in cancelled.stdout, "partial EOF must cancel final confirmation"

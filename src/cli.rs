@@ -204,6 +204,16 @@ pub(crate) fn parse_url(input: &str) -> Result<Url, String> {
     Ok(url)
 }
 
+/// The request URL as displayed in confirmations and saved reports.
+pub(crate) fn redacted_url(url: &Url) -> Url {
+    let mut display = url.clone();
+    let _ = display.set_username("");
+    let _ = display.set_password(None);
+    display.set_query(None);
+    display.set_fragment(None);
+    display
+}
+
 pub(crate) fn parse_json(input: &str) -> Result<String, String> {
     serde_json::from_str::<serde_json::Value>(input)
         .map_err(|error| format!("invalid JSON: {error}"))?;

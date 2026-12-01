@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The wizard now requires `y` or `yes` at the final prompt for a custom POST.
+  An empty answer cancels. Scripts that confirm a POST must send an affirmative
+  answer followed by a newline.
+- The final request confirmation shows the URL with credentials, query, and
+  fragment removed. For a supplied JSON body it shows the byte count.
 - Try a single HTTP status check with `rusta-pitest demo`. It serves
   `/health` on loopback for one request. Use `--expect-status` to try a
   mismatch and `--output` to save either verdict.
