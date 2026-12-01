@@ -529,6 +529,11 @@ fn invalid_output_destinations_and_non_benchmark_commands_fail_without_traffic()
     .to_vec();
     cases.extend([
         (
+            vec!["demo", "--output", "existing.json"],
+            1,
+            "Cannot prepare JSON report:",
+        ),
+        (
             vec!["catalogue", "--output", "result.json"],
             2,
             "--output requires a benchmark",
@@ -623,6 +628,57 @@ fn benchmarks_without_output_keep_the_working_directory_empty() {
     assert!(String::from_utf8_lossy(&output.stdout).contains("Succeeded: 1"));
     assert!(!String::from_utf8_lossy(&output.stderr).contains("JSON report:"));
     assert!(directory.files().is_empty());
+}
+
+#[test]
+fn demo_checks_loopback_once_and_reports_a_real_status_mismatch() {
+    let directory = TempDir::new();
+    let first = run(&directory.0, &["demo"], "");
+    assert_exit(&first, 0);
+    assert!(
+        String::from_utf8_lossy(&first.stdout)
+            .starts_with("PASS — GET /health returned 200 (expected 200)")
+    );
+    assert!(directory.files().is_empty());
+
+    for (expected, exit, verdict) in [(200, 0, "PASS"), (204, 1, "FAIL")] {
+        let directory = TempDir::new();
+        let output = run(
+            &directory.0,
+            &[
+                "demo",
+                "--output",
+                "result.json",
+                "--expect-status",
+                &expected.to_string(),
+            ],
+            "",
+        );
+        assert_exit(&output, exit);
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .next()
+                .unwrap(),
+            format!("{verdict} — GET /health returned 200 (expected {expected})")
+        );
+        let document = directory.report();
+        assert_eq!(document["kind"], "request");
+        assert_eq!(document["schema_version"], 1);
+        assert_eq!(document["passed"], expected == 200);
+        assert_eq!(document["runs"].as_array().unwrap().len(), 1);
+        let report = &document["runs"][0]["report"];
+        assert_eq!(report["request"]["method"], "GET");
+        let url = reqwest::Url::parse(report["request"]["url"].as_str().unwrap()).unwrap();
+        assert_eq!(url.host_str(), Some("127.0.0.1"));
+        assert!(url.port().is_some_and(|port| port != 0));
+        assert_eq!(url.path(), "/health");
+        assert_eq!(report["workload"]["expect_status"], expected);
+        assert_eq!(report["metrics"]["attempted"], 1);
+        assert_eq!(report["metrics"]["status_counts"], json!({"200": 1}));
+        assert_arithmetic(report);
+        assert_eq!(directory.files(), ["result.json"]);
+    }
 }
 
 #[test]

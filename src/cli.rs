@@ -18,6 +18,12 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum Command {
+    /// Try one GET /health check against a temporary server on this computer
+    Demo {
+        /// HTTP status required to pass (the demo server returns 200)
+        #[arg(long, default_value_t = 200, value_parser = parse_status)]
+        expect_status: u16,
+    },
     /// Generate a reviewable suite from a raw OpenAPI contract
     Openapi {
         #[command(subcommand)]

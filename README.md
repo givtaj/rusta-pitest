@@ -1,20 +1,51 @@
 # rusta-pitest
 
-A Rust CLI for checking HTTP APIs and measuring response times. Send GET and POST
-requests to your own service, run concurrent workloads, and save versioned JSON
-reports. Roots and SleepAPI presets are optional.
+Use rusta-pitest to check the status of an HTTP endpoint, validate responses
+against an OpenAPI contract, or measure latency under load. Each run can save
+a versioned JSON report.
+
+Using the [published alpha.9](#install-the-alpha)? Start with the
+[bundled workload preview](#preview-a-workload). To find the right command for
+your API, see [Choose an API check](docs/README.md).
+
+## Try one HTTP check
+
+The source build includes a one-command demo. Run it from this checkout with
+Rust installed.
+
+```sh
+cargo run --locked -- demo
+```
+
+The demo starts a temporary server on loopback, sends one `GET /health`, and
+closes the server. The first result line shows what the runner checked.
+
+```text
+PASS — GET /health returned 200 (expected 200)
+```
+
+Change the expected status to see a failed check.
+
+```sh
+cargo run --locked -- demo --expect-status 204
+```
+
+The server still returns 200. The CLI prints
+`FAIL — GET /health returned 200 (expected 204)` and exits with code `1`.
+Use `--output FILE` with either command to save the result to a new file.
+Then [check your own endpoint](#check-your-own-api) with the same status assertion.
 
 ## Preview a workload
 
-With Rust installed, run this from the repository root to see what the
-[example workload](examples/workload.json) would send.
+From the extracted [binary archive](#install-the-alpha), open the folder
+containing `rusta-pitest` and `examples/`. Preview the [bundled plan](examples/workload.json).
 
 ```sh
-cargo run --locked -- workload run examples/workload.json
+./rusta-pitest workload run examples/workload.json
 ```
 
-From an extracted [release archive](#install-the-alpha), use
-`./rusta-pitest workload run examples/workload.json`.
+From a source checkout with Rust installed, run
+`cargo run --locked -- workload run examples/workload.json`.
 
 The JSON preview includes these fields.
 
@@ -32,9 +63,8 @@ The plan has one setup step followed by 32 requests across two measured phases.
 The preview sends no HTTP requests and reads no credentials. The `null` value
 for `passed` means the runner has not tested the API yet.
 
-- [Check your own API](#check-your-own-api) with a single GET and an expected status.
-- [Contribute to the runner](CONTRIBUTING.md#get-started). Set up the project,
-  run the tests, and open a pull request.
+To execute all 32 requests against a local fixture, follow the
+[workload walkthrough](docs/workloads.md#try-a-synthetic-local-workload).
 
 ## Install the alpha
 
@@ -56,9 +86,9 @@ shasum -a 256 rusta-pitest-v0.1.0-alpha.9-*.tar.gz
 ```
 
 Compare the complete digest and filename with the matching line in
-`SHA256SUMS`, then extract the archive and run its `rusta-pitest --version` and
-`rusta-pitest --help`. Place the executable in a directory on your `PATH` if
-you want to run it from any directory. macOS binaries are not signed or notarized.
+`SHA256SUMS`. Extract the archive, enter the extracted folder, and run
+`./rusta-pitest --version` and `./rusta-pitest --help`. To run it from any
+directory, place the executable on your `PATH`. macOS binaries are not signed or notarized.
 Each binary archive includes its third-party license notices.
 
 Alternatively, install from the exact release tag using a current stable Rust
@@ -85,13 +115,17 @@ and artifact evidence are recorded in the published GitHub release.
 
 ## Check your own API
 
-After [installing the CLI](#install-the-alpha), substitute a GET endpoint on your
-service and the HTTP status you expect.
+From the extracted archive folder, substitute a GET endpoint on your service
+and the HTTP status you expect. If you installed the CLI on your `PATH`, use
+`rusta-pitest` in place of `./rusta-pitest`.
 
 ```sh
 API_URL='http://127.0.0.1:8000/health'
-rusta-pitest get "$API_URL" --expect-status 200
+./rusta-pitest get "$API_URL" --expect-status 200
 ```
+
+From the source checkout, use
+`cargo run --locked -- get "$API_URL" --expect-status 200` with the same URL.
 
 The CLI exits with code `0` when the response matches. To try a check with a
 temporary server, follow the local example below.
@@ -105,12 +139,12 @@ demo_dir=$(mktemp -d)
 python3 -m http.server 8000 --bind 127.0.0.1 --directory "$demo_dir"
 ```
 
-Keep that terminal open. In another terminal, send a single request and then a
-small benchmark:
+Keep that terminal open. In another terminal in the extracted archive folder,
+send a single request and then a small benchmark.
 
 ```sh
-rusta-pitest get http://127.0.0.1:8000/ --expect-status 200
-rusta-pitest get http://127.0.0.1:8000/ --requests 20 --concurrency 2 \
+./rusta-pitest get http://127.0.0.1:8000/ --expect-status 200
+./rusta-pitest get http://127.0.0.1:8000/ --requests 20 --concurrency 2 \
   --expect-status 200 --output local-demo.json
 ```
 
@@ -122,14 +156,14 @@ the runner itself does not.
 
 ## OpenAPI contract suites
 
-From the repository root, generate a suite from the bundled
+From the extracted archive folder, generate a suite from the bundled
 [widgets example](examples/widgets.openapi.yaml) and preview its two operations
 without sending API requests.
 
 ```sh
 suite_dir=$(mktemp -d)
-rusta-pitest openapi generate examples/widgets.openapi.yaml --out "$suite_dir/widgets.suite.json"
-rusta-pitest suite run "$suite_dir/widgets.suite.json"
+./rusta-pitest openapi generate examples/widgets.openapi.yaml --out "$suite_dir/widgets.suite.json"
+./rusta-pitest suite run "$suite_dir/widgets.suite.json"
 ```
 
 Execution requires `--execute`, an explicit `--base-url`, and selected

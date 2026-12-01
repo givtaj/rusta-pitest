@@ -27,6 +27,7 @@ include = [
     "/CONTRIBUTING.md",
     "/README.md",
     "/CHANGELOG.md",
+    "/docs/README.md",
     "/docs/json-reports.md",
     "/docs/openapi-suites.md",
     "/docs/workloads.md",
@@ -53,7 +54,7 @@ serde_json = "1"
 sha2 = "0.10"
 yaml_serde = "0.10"
 jsonschema = { version = "0.60", default-features = false }
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "signal", "sync"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "time", "signal", "sync"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }

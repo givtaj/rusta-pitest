@@ -1,18 +1,29 @@
 # Authored workloads
 
 Introduced in `v0.1.0-alpha.4`, `workload run` executes reviewed JSON plans.
-Examples below use `cargo run` from a source checkout; an installed executable
-uses `rusta-pitest` with the same arguments. Binary archives include `docs/` and
-`examples/` for local reference and preview.
+The walkthrough uses the binary archive, which includes `docs/` and `examples/`.
+The source checkout equivalent of `./rusta-pitest` is
+`cargo run --locked --release --`. Later examples use commands from the source checkout.
 Existing direct benchmarks remain closed loop and generated OpenAPI suites
 remain once-per-selected-GET/HEAD contract checks. A workload is a separate,
 reviewed JSON plan, not an OpenAPI importer or a recorded production session.
 
 ## Try a synthetic local workload
 
-Save this fixture as `/tmp/rusta-workload-demo.py`, then start it in one terminal:
+In the extracted archive folder, preview the [bundled workload](../examples/workload.json).
 
-```python
+```sh
+./rusta-pitest workload run examples/workload.json
+```
+
+Look for `"planned_requests": 32`, `"setup_steps": 1`, and `"passed": null`.
+Preview sends no HTTP requests and reads no private environment values or body files.
+
+In a second terminal, start the loopback fixture with Python 3.9 or newer.
+Paste the whole block and leave it running while you execute the plan.
+
+```sh
+python3 - <<'PYTHON'
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 
@@ -59,48 +70,48 @@ class Demo(BaseHTTPRequestHandler):
         pass
 
 ThreadingHTTPServer(("127.0.0.1", 8001), Demo).serve_forever()
+PYTHON
 ```
 
-```sh
-python3 /tmp/rusta-workload-demo.py
-```
-
-The fixture needs Python 3.9 or newer. It accepts synthetic writes but does not
-implement idempotency or model application capacity. Stop it with Ctrl-C when
-finished. The runner does not start, reset, supervise, or stop the target server;
-the caller or an external harness owns those tasks and readiness checks.
-
-In another terminal, from the repository, preview the
-[complete example](../examples/workload.json). Preview sends no HTTP requests,
-does not read private environment values or body files, and has `passed: null`:
+Back in the archive folder in the first terminal, set the fixture's synthetic
+credentials. Select all three operations, including the health check used by
+setup, and run the same plan. Each run gets a fresh report directory.
 
 ```sh
-cargo run --locked -- workload run examples/workload.json
-cargo run --locked -- workload run examples/workload.json \
-  --base-url http://127.0.0.1:8001
-```
-
-Supply the synthetic actor credentials and explicitly select every referenced
-request, including setup, before executing:
-
-```sh
+report_dir=$(mktemp -d)
 export RUSTA_DEMO_COOKIE_A='session=alice' RUSTA_DEMO_CSRF_A='csrf-alice'
 export RUSTA_DEMO_COOKIE_B='session=bob' RUSTA_DEMO_CSRF_B='csrf-bob'
 export RUSTA_DEMO_COOKIE_C='session=canary' RUSTA_DEMO_CSRF_C='csrf-canary'
-cargo run --locked --release -- workload run examples/workload.json \
+./rusta-pitest workload run examples/workload.json \
   --execute --base-url http://127.0.0.1:8001 \
   --operation health --operation read --operation denied \
-  --output /tmp/workload-demo.report.json
+  --output "$report_dir/workload.json"
 ```
 
-Use a new report filename for each run. The example offers 32 measured requests
-over five seconds, plus one separate setup request. `baseline` is a measured
-phase, not an excluded warmup. The expected 401 is a passing denial case.
-All selected actor/request pairs pass preflight before setup or measured traffic.
-An invalid binding blocks the run rather than sending a partial selection.
-Successful preview exits zero without claiming a measured pass. Execution exits
-zero only when `passed` is true; invalid input, preflight, threshold/measurement,
-or report-publication failures are nonzero.
+The CLI prints the report and saves a copy. Look for the top-level
+`"executed": true` and `"passed": true`. To read the verdict and measured counts
+from the saved file, run this in the same terminal.
+
+```sh
+python3 - "$report_dir/workload.json" <<'PYTHON'
+import json, sys
+with open(sys.argv[1]) as report_file:
+    report = json.load(report_file)
+print("Passed:", report["passed"])
+print("Completed:", report["counts"]["completed"], "Failed:", report["counts"]["failed"])
+PYTHON
+```
+
+A passing run completes 32 measured requests over two phases after one separate
+setup request. Both phases count toward the measurement. The denial operation
+passes when it receives the expected HTTP 401. A failed measurement exits
+nonzero and records its verdict. A preflight error exits before sending traffic.
+A successful preview exits zero, and an execution exits zero when the measured
+run passes and any requested report is saved.
+
+Press Ctrl-C in the fixture terminal when finished. The fixture also accepts the
+synthetic writes used later in this guide. It acknowledges each write independently.
+Use it for functional checks only.
 
 ## Plan shape and request bindings
 

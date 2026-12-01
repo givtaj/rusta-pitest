@@ -269,6 +269,9 @@ def main():
             run(["get", origin, "--requests", "0"], expected=2)
             assert not requests, "preview, cancellation and invalid input must send no traffic"
 
+            demo, metrics = report("demo", ["demo"], count=1)
+            assert demo["kind"] == "request" and metrics["status_counts"] == {"200": 1}
+
             document, metrics = report("get", ["get", f"{origin}/ok?token=smoke-secret", "-n", "100", "-c", "4"], count=100)
             assert metrics["succeeded"] == 100
             assert "smoke-secret" not in json.dumps(document)

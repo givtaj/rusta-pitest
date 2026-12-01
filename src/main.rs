@@ -4,6 +4,7 @@ mod catalogue;
 mod cli;
 mod contract;
 mod cookie;
+mod demo;
 mod model;
 mod openapi;
 mod output;
@@ -55,6 +56,17 @@ async fn run(cli: Cli, out: &mut impl Write) -> io::Result<ExitCode> {
     }
     let destination = cli.output.as_deref();
     let (method, options, json) = match cli.command {
+        Some(Command::Demo { expect_status }) => {
+            let file = match prepare_report(destination) {
+                Ok(file) => file,
+                Err(code) => return Ok(code),
+            };
+            let result = demo::run(expect_status).await;
+            if let Ok(report) = &result {
+                report.print_verdict(out, &Method::GET, "/health", Some(expect_status))?;
+            }
+            return finish_request(result, file, out);
+        }
         Some(Command::Openapi {
             command:
                 cli::OpenApiCommand::Generate {
@@ -129,7 +141,15 @@ async fn run(cli: Cli, out: &mut impl Write) -> io::Result<ExitCode> {
         Ok(file) => file,
         Err(code) => return Ok(code),
     };
-    let report = match bench::run(method, options, json).await {
+    finish_request(bench::run(method, options, json).await, file, out)
+}
+
+fn finish_request(
+    result: Result<bench::Report, bench::BenchError>,
+    file: Option<output::ReportFile>,
+    out: &mut impl Write,
+) -> io::Result<ExitCode> {
+    let report = match result {
         Ok(report) => {
             report.print(out)?;
             Some(report)
