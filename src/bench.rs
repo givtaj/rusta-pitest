@@ -14,7 +14,7 @@ use crate::{
     contract::{ContractBody, ContractStats, SimulationContract},
 };
 
-type BenchError = Box<dyn Error + Send + Sync>;
+pub(crate) type BenchError = Box<dyn Error + Send + Sync>;
 
 pub struct Report {
     stats: Stats,
@@ -302,6 +302,28 @@ impl Report {
         self.stats.succeeded > 0
             && self.stats.unexpected_status + self.stats.timeouts + self.stats.transport_errors == 0
             && self.stats.contract.failed == 0
+    }
+
+    pub fn print_verdict(
+        &self,
+        out: &mut impl Write,
+        method: &Method,
+        path: &str,
+        expected: Option<u16>,
+    ) -> io::Result<()> {
+        let verdict = if self.passed() { "PASS" } else { "FAIL" };
+        let outcome = if let Some(status) = self.stats.statuses.keys().next() {
+            format!("returned {status}")
+        } else if self.stats.timeouts > 0 {
+            "timed out".to_owned()
+        } else {
+            "failed with a transport error".to_owned()
+        };
+        let expected = expected.map_or_else(|| "2xx".to_owned(), |status| status.to_string());
+        writeln!(
+            out,
+            "{verdict} — {method} {path} {outcome} (expected {expected})"
+        )
     }
 
     pub fn print(&self, out: &mut impl Write) -> io::Result<()> {

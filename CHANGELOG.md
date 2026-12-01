@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Try a single HTTP status check with `rusta-pitest demo`. It serves
+  `/health` on loopback for one request. Use `--expect-status` to try a
+  mismatch and `--output` to save either verdict.
+
 ## 0.1.0-alpha.9 — 2026-11-28
 
 - Bind private typed JSON values per actor during workload preflight. Use them
