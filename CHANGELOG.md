@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0-alpha.10 — release candidate
+## 0.1.0-alpha.10
 
 - The wizard now requires `y` or `yes` at the final prompt for a custom POST.
   An empty answer cancels. Scripts that confirm a POST must send an affirmative
@@ -11,7 +11,7 @@
   `/health` on loopback for one request. Use `--expect-status` to try a
   mismatch and `--output` to save either verdict.
 
-See the [alpha.10 candidate notes](docs/releases/v0.1.0-alpha.10.md) for the
+See the [alpha.10 release notes](docs/releases/v0.1.0-alpha.10.md) for the
 demo exit codes and the wizard migration from alpha.9.
 
 ## 0.1.0-alpha.9 — 2026-11-28

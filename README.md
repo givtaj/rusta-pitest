@@ -4,14 +4,13 @@ Use rusta-pitest to check the status of an HTTP endpoint, validate responses
 against an OpenAPI contract, or measure latency under load. Each run can save
 a versioned JSON report.
 
-Using the [published alpha.9](#install-the-alpha)? Start with the
-[bundled workload preview](#preview-a-workload). To find the right command for
-your API, see [Choose an API check](docs/README.md).
+Start with the [local HTTP demo](#try-one-http-check) on alpha.10 or the
+[bundled workload preview](#preview-a-workload) on alpha.9. To find the
+right command for your API, see [Choose an API check](docs/README.md).
 
 ## Try one HTTP check
 
-The [alpha.10 candidate](docs/releases/v0.1.0-alpha.10.md) includes a
-one-command demo. From an extracted candidate archive, run `./rusta-pitest demo`.
+From an extracted [alpha.10 archive](#install-the-alpha), run `./rusta-pitest demo`.
 From this source checkout with Rust installed, run the following command.
 
 ```sh
@@ -69,21 +68,21 @@ To execute all 32 requests against a local fixture, follow the
 
 ## Install the alpha
 
-`v0.1.0-alpha.9` adds private typed fixtures for authored workloads. Each
-actor can bind values for path segments, query values, and expected JSON
-fields. A read can return HTTP 200 and pass its response schema while failing
-the actor's expected tenant-set check. CLI options and JSON report schemas may
-change in later alpha versions. The supported binaries are Linux x86_64
-(Ubuntu 24.04 or a compatible glibc environment) and macOS arm64. Release
-verification covers those two targets.
+When the [alpha.10 release assets](https://github.com/givtaj/rusta-pitest/releases/tag/v0.1.0-alpha.10)
+are available, download `SHA256SUMS` and the archive for your platform.
+Until then, use the [published alpha.9 release](https://github.com/givtaj/rusta-pitest/releases/tag/v0.1.0-alpha.9)
+and substitute `alpha.9` in the commands below. The Linux x86_64 binary
+requires Ubuntu 24.04 or a compatible glibc environment. The macOS binary
+targets Apple silicon. CLI options and JSON report schemas may change in later
+alpha versions.
 
-Download the archive for your platform and `SHA256SUMS` from the
-[GitHub release](https://github.com/givtaj/rusta-pitest/releases/tag/v0.1.0-alpha.9).
-Verify the downloaded archive before extracting it:
+Compute the digest of the downloaded archive using the command for your platform.
 
 ```sh
-# macOS; on Linux, use sha256sum instead of shasum -a 256.
-shasum -a 256 rusta-pitest-v0.1.0-alpha.9-*.tar.gz
+# macOS arm64
+shasum -a 256 rusta-pitest-v0.1.0-alpha.10-aarch64-apple-darwin.tar.gz
+# Linux x86_64
+sha256sum rusta-pitest-v0.1.0-alpha.10-x86_64-unknown-linux-gnu.tar.gz
 ```
 
 Compare the complete digest and filename with the matching line in
@@ -92,12 +91,12 @@ Compare the complete digest and filename with the matching line in
 directory, place the executable on your `PATH`. macOS binaries are not signed or notarized.
 Each binary archive includes its third-party license notices.
 
-Alternatively, install from the exact release tag using a current stable Rust
-toolchain:
+Once the version tag is available, you can also install from source using a
+current stable Rust toolchain.
 
 ```sh
 cargo install --locked --git https://github.com/givtaj/rusta-pitest.git \
-  --tag v0.1.0-alpha.9 rusta-pitest
+  --tag v0.1.0-alpha.10 rusta-pitest
 rusta-pitest --version
 ```
 
@@ -105,7 +104,7 @@ This alpha is distributed through GitHub; no crates.io publication is required.
 The repository development examples below use `cargo run --release -- ...`;
 after installation, use `rusta-pitest ...` with the same arguments.
 
-See the [release notes](docs/releases/v0.1.0-alpha.9.md),
+See the [alpha.10 release notes](docs/releases/v0.1.0-alpha.10.md),
 [release thresholds](docs/release-policy.md), and [changelog](CHANGELOG.md).
 The release thresholds govern release quality. Authored workloads additionally
 provide per-run latency and failure thresholds; direct benchmarks and generated
@@ -229,7 +228,7 @@ The SleepAPI profile compares all four waiting endpoints with the same scenario.
 Every path then offers one request or a benchmark by request count or duration,
 followed by timeout, expected status and a final review.
 
-In the alpha.10 candidate, the final review omits URL credentials, the query
+In alpha.10, the final review omits URL credentials, the query
 string, and the fragment. It shows the byte count of a supplied JSON body.
 For a custom POST, enter `y` or `yes` to send it. Pressing Enter cancels
 before the runner sends a request or writes a report.
