@@ -10,8 +10,9 @@ your API, see [Choose an API check](docs/README.md).
 
 ## Try one HTTP check
 
-The source build includes a one-command demo. Run it from this checkout with
-Rust installed.
+The [alpha.10 candidate](docs/releases/v0.1.0-alpha.10.md) includes a
+one-command demo. From an extracted candidate archive, run `./rusta-pitest demo`.
+From this source checkout with Rust installed, run the following command.
 
 ```sh
 cargo run --locked -- demo
@@ -228,9 +229,10 @@ The SleepAPI profile compares all four waiting endpoints with the same scenario.
 Every path then offers one request or a benchmark by request count or duration,
 followed by timeout, expected status and a final review.
 
-In the current source build, the final review omits URL credentials, the query
+In the alpha.10 candidate, the final review omits URL credentials, the query
 string, and the fragment. It shows the byte count of a supplied JSON body.
-For a custom POST, enter `y` or `yes` to send it. Pressing Enter cancels.
+For a custom POST, enter `y` or `yes` to send it. Pressing Enter cancels
+before the runner sends a request or writes a report.
 
 The published alpha.9 binary displays the full URL and supplied JSON body in
 the final review. Enter confirms a custom POST in that version. Type `n` at

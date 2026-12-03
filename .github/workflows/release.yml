@@ -194,6 +194,8 @@ jobs:
               burst = result['bursts']['highest_repeatedly_passing_level']
               print(f"Packaged capacity fixture passed on {runner['target']} at {runner['git_revision']} "
                     f"with confirmed rate {rate}/s and burst {burst}.")
+          print(f"Verified {archive.name} sha256={digest(archive)} "
+                f"revision={provenance['git_revision']} compiler={provenance['rustc']}")
           PY
 
       - name: Upload verified release artifacts

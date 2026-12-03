@@ -276,6 +276,12 @@ def main():
 
             demo, metrics = report("demo", ["demo"], count=1)
             assert demo["kind"] == "request" and metrics["status_counts"] == {"200": 1}
+            mismatch, metrics = report("demo-mismatch", ["demo", "--expect-status", "204"],
+                                       expected=1, count=1)
+            assert mismatch["runs"][0]["report"]["workload"]["expect_status"] == 204
+            assert metrics["status_counts"] == {"200": 1} and metrics["unexpected_status"] == 1
+            print("Demo verified: expected 200 passed; expected 204 received 200 and exited 1. "
+                  "Blank wizard POST confirmation sent zero requests and created no report.")
 
             document, metrics = report("get", ["get", f"{origin}/ok?token=smoke-secret", "-n", "100", "-c", "4"], count=100)
             assert metrics["succeeded"] == 100
