@@ -1,4 +1,6 @@
 //! Reviewed, bounded open-loop workloads. Existing benchmark/suite semantics stay separate.
+mod checks;
+use checks::ReportChecks;
 use std::{
     collections::{BTreeMap, BTreeSet, btree_map::Entry},
     fs::File,
@@ -21,12 +23,14 @@ use crate::workload_http::{self, Actor, Outcome, PreparedRequest, RequestSpec};
 const MAX_PLAN_BYTES: u64 = 1024 * 1024;
 const MAX_OFFERS: u64 = 1_000_000;
 const MAX_SERIES: usize = 512;
+const MAX_PREPARED_PAIRS: usize = 512;
 
 pub struct Options {
     pub plan: PathBuf,
     pub execute: bool,
     pub base_url: Option<Url>,
     pub operations: Vec<String>,
+    pub report_checks: Vec<String>,
     pub allow_writes: bool,
 }
 
@@ -82,6 +86,14 @@ struct Group {
     requests: Vec<String>,
     #[serde(default)]
     sequence: Vec<Step>,
+}
+
+impl Group {
+    fn operations(&self) -> impl Iterator<Item = &String> {
+        self.requests
+            .iter()
+            .chain(self.sequence.iter().map(|step| &step.request))
+    }
 }
 
 #[derive(Clone, Deserialize)]
@@ -358,6 +370,7 @@ impl TaskResult {
 
 struct Recorder {
     origin: Instant,
+    checks: ReportChecks,
     metrics: BTreeMap<SeriesKey, Metrics>,
     capture: Capture,
     next_request: u64,
@@ -452,6 +465,8 @@ impl Recorder {
     }
 
     fn finish(&mut self, active: &Active, outcome: &Outcome, started: Instant, finished: Instant) {
+        self.checks
+            .record(&active.actor, &active.steps[active.step].request, outcome);
         let metrics = self.series(
             &active.steps[active.step].request,
             &active.group,
@@ -734,11 +749,7 @@ fn required_pairs(plan: &Plan) -> BTreeSet<(String, String)> {
     let mut pairs = BTreeSet::new();
     for group in plan.groups.values() {
         for actor in &group.actors {
-            for request in group
-                .requests
-                .iter()
-                .chain(group.sequence.iter().map(|step| &step.request))
-            {
+            for request in group.operations() {
                 pairs.insert((actor.clone(), request.clone()));
             }
         }
@@ -753,7 +764,7 @@ fn required_pairs(plan: &Plan) -> BTreeSet<(String, String)> {
 
 fn prepare(plan: &Plan, options: &Options) -> Result<Prepared, String> {
     let pairs = required_pairs(plan);
-    if pairs.len() > 512 {
+    if pairs.len() > MAX_PREPARED_PAIRS {
         return Err("workload_prepared_request_limit".into());
     }
     let operations: BTreeSet<_> = options.operations.iter().cloned().collect();
@@ -1059,6 +1070,7 @@ pub async fn run(options: Options) -> Result<Value, String> {
 async fn run_with_executor(options: Options, executor: Executor) -> Result<Value, String> {
     let plan = load(&options.plan)?;
     validate(&plan)?;
+    let checks = ReportChecks::select(&plan, &options.report_checks)?;
     let prepared = prepare(&plan, &options)?;
     let required: BTreeSet<_> = required_pairs(&plan)
         .into_iter()
@@ -1070,7 +1082,7 @@ async fn run_with_executor(options: Options, executor: Executor) -> Result<Value
     if !options.execute {
         let selected: BTreeSet<_> = options.operations.iter().cloned().collect();
         let missing: Vec<_> = required.difference(&selected).cloned().collect();
-        return Ok(
+        return Ok(checks.attach(
             json!({"schema_version":2,"kind":"workload","workload_version":1,"mode":"preview","runner":runner_metadata(),
             "executed":false,"passed":null,"ready":options.base_url.is_some()&&(!writes||options.allow_writes)&&missing.is_empty(),
             "required_operations":required,"missing_operations":missing,"requires_write_opt_in":writes,"runtime_secrets_loaded":false,
@@ -1078,7 +1090,8 @@ async fn run_with_executor(options: Options, executor: Executor) -> Result<Value
                 "arrival_unit":if group.sequence.is_empty(){"request"}else{"sequence"},"reserved_capacity":group.max_in_flight})).collect::<Vec<_>>(),
             "phases":plan.phases.iter().map(|phase|json!({"name":phase.name,"duration_ms":phase.duration_ms,"rates":phase.rates})).collect::<Vec<_>>(),
             "setup_steps":plan.setup.len()}),
-        );
+            false,
+        ));
     }
     let client = workload_http::client(plan.timeout_ms)?;
     let mut signal = Box::pin(tokio::signal::ctrl_c());
@@ -1108,6 +1121,7 @@ async fn run_with_executor(options: Options, executor: Executor) -> Result<Value
     let run_id = format!("run-{}-{}", wall_anchor, std::process::id());
     let mut recorder = Recorder {
         origin,
+        checks,
         metrics: BTreeMap::new(),
         capture: Capture::new(&plan.evidence),
         next_request: 0,
@@ -1281,7 +1295,7 @@ async fn run_with_executor(options: Options, executor: Executor) -> Result<Value
         .map(|phase| phase.duration_ms)
         .sum::<u64>() as f64
         / 1000.0;
-    Ok(
+    Ok(recorder.checks.attach(
         json!({"schema_version":2,"kind":"workload","workload_version":1,"mode":"execute","executed":true,"passed":passed,"runner":runner_metadata(),
         "run_id":run_id,"wall_anchor_unix_ms":wall_anchor,"elapsed_secs":elapsed,"interrupted":interrupted,"setup_failed":setup_failed,
         "measurement":{"load_model":"fixed_arrival","clock":"monotonic_offsets_from_wall_anchor","latency_scope":"full_response_and_assertions_or_failure",
@@ -1296,7 +1310,8 @@ async fn run_with_executor(options: Options, executor: Executor) -> Result<Value
         "phases":plan.phases.iter().map(|phase|json!({"name":phase.name,"duration_ms":phase.duration_ms,"rates":phase.rates})).collect::<Vec<_>>(),
         "setup":{"measured":false,"planned":plan.setup.len(),"results":setup_rows},"thresholds":thresholds,
         "evidence":recorder.capture.json(capture_incomplete)}),
-    )
+        true,
+    ))
 }
 
 fn planned_requests(plan: &Plan) -> u64 {
@@ -1339,6 +1354,7 @@ mod tests {
         let origin = Instant::now();
         let mut recorder = Recorder {
             origin,
+            checks: ReportChecks::default(),
             metrics: BTreeMap::new(),
             capture: Capture::new(&EvidenceOptions::default()),
             next_request: 0,
@@ -1394,6 +1410,7 @@ mod tests {
         let origin = Instant::now();
         let mut recorder = Recorder {
             origin,
+            checks: ReportChecks::default(),
             metrics: BTreeMap::new(),
             capture: Capture::new(&plan.evidence),
             next_request: 0,
@@ -1433,6 +1450,7 @@ mod tests {
         let origin = Instant::now();
         let mut recorder = Recorder {
             origin,
+            checks: ReportChecks::default(),
             metrics: BTreeMap::new(),
             capture: Capture::new(&EvidenceOptions {
                 max_records: 3,
@@ -1480,6 +1498,7 @@ mod tests {
         let origin = Instant::now();
         let mut recorder = Recorder {
             origin,
+            checks: ReportChecks::default(),
             metrics: BTreeMap::new(),
             capture: Capture::new(&EvidenceOptions {
                 max_records: 1,
@@ -1634,6 +1653,7 @@ mod tests {
                         execute: true,
                         base_url: Some(Url::parse("http://127.0.0.1:1").unwrap()),
                         operations: vec!["read".into()],
+                        report_checks: vec![],
                         allow_writes: false,
                     };
                 }
@@ -2061,6 +2081,7 @@ mod tests {
         let cursors = cursors(&plan);
         let mut recorder = Recorder {
             origin,
+            checks: ReportChecks::default(),
             metrics: BTreeMap::new(),
             capture: Capture::new(&plan.evidence),
             next_request: 0,
@@ -2117,6 +2138,7 @@ mod tests {
         let cursor = cursors(&plan).remove(0);
         let mut recorder = Recorder {
             origin,
+            checks: ReportChecks::default(),
             metrics: BTreeMap::new(),
             capture: Capture::new(&EvidenceOptions::default()),
             next_request: 0,
@@ -2176,6 +2198,7 @@ mod tests {
         let cursor = cursors(&plan).remove(0);
         let mut recorder = Recorder {
             origin,
+            checks: ReportChecks::default(),
             metrics: BTreeMap::new(),
             capture: Capture::new(&EvidenceOptions::default()),
             next_request: 0,
@@ -2251,6 +2274,7 @@ mod tests {
         let cursor = cursors(&plan).remove(0);
         let mut recorder = Recorder {
             origin,
+            checks: ReportChecks::default(),
             metrics: BTreeMap::new(),
             capture: Capture::new(&EvidenceOptions::default()),
             next_request: 0,

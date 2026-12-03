@@ -75,6 +75,14 @@ pub struct RequestSpec {
     expect_fields: Vec<FieldAssertion>,
 }
 
+impl RequestSpec {
+    pub(super) fn has_field_assertions(&self) -> bool {
+        !self.expect_fields.is_empty()
+    }
+}
+
+pub(super) const FIELD_MISMATCH: &str = "response_field_mismatch";
+
 #[derive(Clone, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 enum RequestPath {
@@ -615,7 +623,7 @@ pub async fn execute(client: &Client, prepared: &PreparedRequest) -> Outcome {
             .iter()
             .all(|assertion| assertion.matches(&value))
         {
-            return rejected(status, "response_field_mismatch");
+            return rejected(status, FIELD_MISMATCH);
         }
     }
     Outcome {

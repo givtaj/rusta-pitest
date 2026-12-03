@@ -488,6 +488,40 @@ capture. An interrupted run also sets top-level `interrupted: true`; even a
 fully retained prefix is not a complete uninterrupted run. Abrupt termination
 or failure to publish the report can still prevent an artifact from being saved.
 
+### Report a verdict for required field checks
+
+On this development branch, `workload run --report-check ACTOR/OPERATION`
+adds `check_verdict` to the workload JSON on stdout and in `--output`.
+Repeat the option to select more pairs. Each pair must occur in a measured
+group and its operation must declare `expect_fields`. Selections must be
+unique. This example previews the private actor fixtures example above.
+
+```sh
+cargo run --locked -- workload run actor-fixtures.json --report-check reader/read
+```
+
+For execution, add the same selection to your usual reviewed `--execute`
+command with its explicit base URL and operation allowlist. The selection only
+requests reporting. It sends no additional requests. Without the option,
+the report omits `check_verdict`.
+
+| Verdict | Meaning for the selected pairs |
+|---|---|
+| `preview` | No measurement was requested. All check counters are zero. |
+| `fail` | At least one measured response mismatched its field assertions. |
+| `unmeasured` | No mismatch was observed, and at least one pair had zero field evaluations. |
+| `pass` | Every pair had at least one match, and zero mismatches were observed. |
+
+`check_verdict.verdict` summarizes the selection. Its `checks` array is sorted
+by actor ID and operation ID. Each row has `actor`, `operation`, `verdict`,
+`matched`, and `mismatched`. One response counts once, even when it has several
+field assertions. Setup, unsent requests, and failures before field evaluation
+(such as a rejected status or invalid schema) contribute zero evaluations.
+Counters include measured attempts even when detailed trace records are dropped.
+The existing top-level `passed` and CLI exit status still follow the workload's
+thresholds and execution rules. A budgeted run can exit 0 with a field verdict
+of `fail` or `unmeasured`.
+
 ## Capacity sweeps
 
 The experimental `workload capacity` command runs a separate JSON plan for

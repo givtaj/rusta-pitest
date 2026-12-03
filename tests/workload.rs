@@ -1143,6 +1143,185 @@ fn actor_fixture_preview_is_private_and_needs_no_environment() {
 }
 
 #[test]
+fn report_check_preview_needs_no_fixtures_and_sends_no_requests() {
+    let temp = Temp::new();
+    let server = Server::new();
+    for selected in [false, true] {
+        let mut run = command(&temp, &actor_fixture_plan(), None);
+        run.args([
+            "--base-url",
+            &server.url,
+            "--operation",
+            "read",
+            "--operation",
+            "setup",
+        ]);
+        for actor in &FIXTURE_ACTORS {
+            for (env, _) in actor.bindings() {
+                run.env_remove(env);
+            }
+        }
+        if selected {
+            run.args(["--report-check", "b/read"]);
+        }
+        let output = run.output().unwrap();
+        assert_fixture_redacted(&output, "");
+        let r = report(output, true);
+        assert_eq!(r["executed"], false);
+        assert_eq!(r["runtime_secrets_loaded"], false);
+        if selected {
+            assert_eq!(
+                r["check_verdict"],
+                json!({
+                    "verdict":"preview",
+                    "checks":[{"actor":"b","operation":"read","verdict":"preview","matched":0,"mismatched":0}]
+                })
+            );
+        } else {
+            assert!(r.get("check_verdict").is_none());
+        }
+        assert!(server.seen().is_empty());
+    }
+}
+
+#[test]
+fn report_check_counts_evaluated_attempts_independently_of_capture_and_exit() {
+    let [alice, bob] = &FIXTURE_ACTORS;
+    for (a_verdict, b_verdict, overall, allow_errors, retained, exit) in [
+        ("pass", "pass", "pass", false, 0, 0),
+        ("fail", "pass", "fail", true, 1, 0),
+        ("fail", "pass", "fail", false, 0, 1),
+        ("pass", "unmeasured", "unmeasured", true, 1, 0),
+        ("fail", "unmeasured", "fail", true, 0, 0),
+    ] {
+        let temp = Temp::new();
+        let mut p = actor_fixture_plan();
+        p["evidence"] = json!({"max_records":retained,"max_bytes":8192});
+        if allow_errors {
+            p["thresholds"] = json!([
+                {"metric":"error_rate","maximum":1},
+                {"metric":"unsent_rate","maximum":1}
+            ]);
+        }
+        if b_verdict == "unmeasured" {
+            p["requests"]["gate"] = json!({"method":"GET","path":"/failure"});
+            p["groups"]["b_reads"] = json!({
+                "actors":["b"],"max_in_flight":1,"sequence":[{"request":"gate"},{"request":"read"}]
+            });
+        }
+        for selected in [false, true] {
+            let server = Server::new();
+            let mut run = command(&temp, &p, Some(&server));
+            run.envs(alice.bindings()).envs(bob.bindings());
+            if a_verdict == "fail" {
+                run.env(alice.env("COOKIE"), bob.cookie);
+            }
+            if selected {
+                run.args(["--report-check", "a/read", "--report-check", "b/read"]);
+            }
+            let output = run.output().unwrap();
+            assert_fixture_redacted(&output, "");
+            assert_eq!(output.status.code(), Some(exit));
+            let r = report(output, exit == 0);
+            assert_eq!(r["passed"], exit == 0);
+            assert_eq!(r["evidence"]["captured_records"], retained);
+            assert_eq!(r["evidence"]["complete"], false);
+            assert_eq!(
+                server.seen().iter().any(|req| req.path == bob.target()),
+                b_verdict == "pass"
+            );
+            if !selected {
+                assert!(r.get("check_verdict").is_none());
+                continue;
+            }
+            let verdict = &r["check_verdict"];
+            assert_eq!(verdict["verdict"], overall);
+            let checks = verdict["checks"].as_array().unwrap();
+            assert_eq!(checks.len(), 2);
+            for (actor, expected) in [(alice.id, a_verdict), (bob.id, b_verdict)] {
+                let check = checks.iter().find(|row| row["actor"] == actor).unwrap();
+                assert_eq!(
+                    check,
+                    &json!({
+                        "actor":actor,"operation":"read","verdict":expected,
+                        "matched":u64::from(expected == "pass"),"mismatched":u64::from(expected == "fail")
+                    })
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn report_check_requires_field_evaluation_even_after_a_complete_response() {
+    let temp = Temp::new();
+    for (field, value, reason) in [
+        ("expect_status", json!(201), "unexpected_status"),
+        (
+            "response_schema",
+            json!({"type":"array"}),
+            "response_schema_mismatch",
+        ),
+    ] {
+        let server = Server::new();
+        let mut p = actor_fixture_plan();
+        p["requests"]["read"][field] = value;
+        let mut run = command(&temp, &p, Some(&server));
+        for actor in &FIXTURE_ACTORS {
+            run.envs(actor.bindings());
+        }
+        let output = run.args(["--report-check", "b/read"]).output().unwrap();
+        let r = report(output, false);
+        assert_eq!(r["counts"]["complete_http_responses"], 2);
+        assert_eq!(r["counts"]["reasons"][reason], 2);
+        assert_eq!(
+            r["check_verdict"],
+            json!({
+                "verdict":"unmeasured",
+                "checks":[{"actor":"b","operation":"read","matched":0,"mismatched":0,"verdict":"unmeasured"}]
+            })
+        );
+    }
+}
+
+#[test]
+fn report_check_invalid_selections_block_setup_and_measured_traffic() {
+    let temp = Temp::new();
+    let server = Server::new();
+    let mut p = actor_fixture_plan();
+    p["requests"]["setup"] = p["requests"]["read"].clone();
+    p["requests"]["only_a"] = p["requests"]["read"].clone();
+    p["requests"]["plain"] = json!({"method":"GET","path":"/ok"});
+    p["groups"]["a_reads"]["requests"] = json!(["read", "only_a", "plain"]);
+    for selections in [
+        &["missing/read"][..],
+        &["a/missing"],
+        &["a/setup"],
+        &["b/only_a"],
+        &["a/plain"],
+        &["a/read/extra"],
+        &["a/read", "a/read"],
+    ] {
+        let mut run = command(&temp, &p, Some(&server));
+        for actor in &FIXTURE_ACTORS {
+            run.envs(actor.bindings());
+        }
+        for selection in selections {
+            run.args(["--report-check", selection]);
+        }
+        let output = run.output().unwrap();
+        assert!(!output.status.success(), "accepted {selections:?}");
+        assert!(output.stdout.is_empty());
+        assert_eq!(
+            output.stderr,
+            b"Workload preflight failed: workload_report_check_selection_invalid\n"
+        );
+        assert_fixture_redacted(&output, "");
+        assert!(server.seen().is_empty());
+    }
+}
+
+#[test]
 fn invalid_measured_actor_fixtures_block_even_valid_setup() {
     let temp = Temp::new();
     let server = Server::new();
