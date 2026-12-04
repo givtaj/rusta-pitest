@@ -8,6 +8,8 @@ Start with the [local HTTP demo](#try-one-http-check) on alpha.10 or the
 [bundled workload preview](#preview-a-workload) on alpha.9. To find the
 right command for your API, see [Choose an API check](docs/README.md).
 
+[Explore the browser demo](https://rusta-pitest.givtaj.workers.dev/)
+
 ## Try one HTTP check
 
 From an extracted [alpha.10 archive](#install-the-alpha), run `./rusta-pitest demo`.
