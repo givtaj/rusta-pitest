@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- `get`, `post`, and `target` accept `--rate PER_SEC` with `--duration-secs`
+  to start requests on a fixed schedule through the open-loop workload engine.
+  Use it for latency work: closed-loop percentiles hide server stalls.
+- Count runs share one request budget across workers. A slow connection no
+  longer strands its share of the requests while other workers sit idle.
+- Direct reports print the exact maximum latency and a success-only latency
+  line. JSON adds `latency.max_us` and a `success_latency` object.
+
 ## 0.1.0-alpha.11 — First Signal
 
 - Select an actor and operation with `workload run --report-check ACTOR/OPERATION`.

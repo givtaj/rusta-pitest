@@ -417,19 +417,46 @@ CLI's accepted argument range is not a capacity guarantee.
 
 The terminal report includes request counts, successful responses, unexpected
 statuses, timeouts, transport/body errors, elapsed time, throughput, and
-p50/p95/p99 latency.
+p50/p95/p99/max latency for all attempts and for accepted responses only.
+
+### Fixed-rate runs for latency work
+
+Closed-loop percentiles hide server stalls: while the server is frozen, workers
+wait instead of sending, so only a handful of slow samples are recorded
+(coordinated omission). For latency percentiles, add `--rate` to `get`, `post`,
+or `target`:
+
+```sh
+rusta-pitest get https://api.example.test/health --rate 200 --duration-secs 30
+```
+
+`--rate PER_SEC` (1 to 10,000) requires `--duration-secs`. Requests start on a
+fixed schedule whatever the server's speed, through the same open-loop engine as
+`workload run`. `-c` becomes the in-flight cap (default and maximum 128). An offer
+that cannot start because the cap is reached, or because the client fell behind
+its own schedule, is counted as unsent with its reason, and the run fails. The
+terminal shows a short summary; `--output` saves the full workload report with
+a `direct` object describing the request. URL credentials are rejected, and the
+query is re-encoded as name/value pairs.
 
 - A request finishes when its body has been fully consumed, or when it fails.
   Bodies are drained without retaining the entire response in memory.
 - Every attempted request contributes one latency sample, including failures.
-  Reported HTTP status counts include only responses whose bodies completed.
+  A separate success-only line covers responses that met the status
+  expectation, so fast failures cannot make a server look fast. Each line ends
+  with the exact maximum. Reported HTTP status counts include only responses
+  whose bodies completed.
 - Throughput counts complete HTTP responses per second, including unexpected
   statuses; successful throughput counts only responses meeting the expectation.
   Both use the total run time, including failures and runner overhead.
 - `hdrhistogram` records microseconds with three significant digits; percentiles
   are approximate. Small runs are smoke checks, not stable performance baselines.
 - Workers send their next request after the previous one finishes. This is
-  **closed-loop** load, so slower responses reduce the request rate.
+  **closed-loop** load, so slower responses reduce the request rate. Use
+  `--rate` (above) when latency percentiles matter.
+- With `--requests`, all workers draw from one shared budget, so a worker on a
+  slow connection never leaves the others idle while it works through a fixed
+  share.
 - With `--duration-secs`, all workers share the same deadline. They stop starting
   new requests at that deadline and let in-flight responses finish under their
   request timeout. Total elapsed time can exceed the requested window; latency

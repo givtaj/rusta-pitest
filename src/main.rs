@@ -9,6 +9,7 @@ mod model;
 mod openapi;
 mod output;
 mod profile;
+mod rate;
 mod schema;
 mod strict_json;
 mod suite_run;
@@ -141,7 +142,36 @@ async fn run(cli: Cli, out: &mut impl Write) -> io::Result<ExitCode> {
         Ok(file) => file,
         Err(code) => return Ok(code),
     };
+    if options.run.rate.is_some() {
+        return finish_rate(rate::run(method, options, json).await, file, out);
+    }
     finish_request(bench::run(method, options, json).await, file, out)
+}
+
+fn finish_rate(
+    result: Result<serde_json::Value, String>,
+    file: Option<output::ReportFile>,
+    out: &mut impl Write,
+) -> io::Result<ExitCode> {
+    let report = match result {
+        Ok(report) => report,
+        Err(error) => {
+            eprintln!("Rate run failed: {error}");
+            return Ok(ExitCode::FAILURE);
+        }
+    };
+    let published = file.map(|file| file.finish_value(&report)).transpose();
+    // Keep the terminal summary available even when publishing the file fails.
+    rate::print(&report, out)?;
+    if let Err(error) = published {
+        eprintln!("Cannot publish rate report: {error}");
+        return Ok(ExitCode::FAILURE);
+    }
+    Ok(if report["passed"].as_bool() == Some(true) {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
 }
 
 fn finish_request(

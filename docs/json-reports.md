@@ -77,13 +77,16 @@ are ordinary measured outcomes with a non-null report.
 | `complete_responses_per_sec` | `complete_responses / elapsed_secs` |
 | `successful_responses_per_sec` | `succeeded / elapsed_secs` |
 | `latency.samples` | One sample per attempted request |
-| `latency.p50_us`, `p95_us`, `p99_us` | Integer microseconds from the HDR histogram; approximate quantiles across all attempts, including failures |
+| `latency.p50_us`, `p95_us`, `p99_us` | Integer microseconds from the HDR histogram; approximate quantiles across all attempts, including failures, never above `max_us` |
+| `latency.max_us` | Exact maximum attempt latency in integer microseconds |
+| `success_latency` | Same fields as `latency`, for responses that met the status expectation only; the quantiles and maximum are `null` when nothing succeeded |
 
 Accounting identities:
 
 ```text
 attempted = succeeded + unexpected_status + timeouts + transport_errors
 attempted = latency.samples
+succeeded = success_latency.samples
 complete_responses = sum(status_counts.values())
 ```
 
@@ -136,3 +139,10 @@ request accounting identities. A response can increment `metrics.succeeded`
 while failing its contract and setting its run/document `passed` to false.
 Raw bodies are never saved. See [contract validation](sleepapi-profile.md#explicit-contract-validation)
 for asserted fields, retained-body limits, and timing scope.
+
+## Fixed-rate direct runs
+
+`get`, `post`, and `target` with `--rate` save a workload report (`"kind": "workload"`,
+see [workloads](workloads.md)) instead of a request report. Its extra `direct`
+object records the `method`, the redacted `url`, `query_redacted`, `body_bytes`,
+`rate_per_sec`, `duration_secs`, `max_in_flight`, `timeout_ms`, and `expect_status`.

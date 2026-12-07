@@ -4,7 +4,8 @@ Introduced in `v0.1.0-alpha.4`, `workload run` executes reviewed JSON plans.
 The walkthrough uses the binary archive, which includes `docs/` and `examples/`.
 The source checkout equivalent of `./rusta-pitest` is
 `cargo run --locked --release --`. Later examples use commands from the source checkout.
-Existing direct benchmarks remain closed loop and generated OpenAPI suites
+Direct benchmarks are closed loop unless `--rate` is given, which runs a
+one-request plan through this engine. Generated OpenAPI suites
 remain once-per-selected-GET/HEAD contract checks. A workload is a separate,
 reviewed JSON plan, not an OpenAPI importer or a recorded production session.
 

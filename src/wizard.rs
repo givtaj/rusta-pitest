@@ -185,7 +185,8 @@ fn configure(out: &mut impl Write) -> Result<Request, PromptError> {
         run: RunOptions {
             requests,
             duration_secs,
-            concurrency,
+            concurrency: Some(concurrency),
+            rate: None,
             timeout_ms,
             expect_status,
         },
