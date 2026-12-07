@@ -41,24 +41,12 @@ additionally audit the lockfile with `cargo-audit` 0.22.2 and
 target. See the [release policy](docs/release-policy.md).
 
 `tests/calibration.rs` checks reported numbers against loopback fixture servers
-in real time (offer accuracy, a fixed 20 ms delay, a 1 s stall), so it takes
-about 12 s. These tests run on the wall clock; on a machine that is busy with
-other builds they can fail, so rerun them on a quiet machine before treating a
-failure as a regression. Tests marked `#[ignore = "KNOWN GAP: ..."]` describe
-accuracy the runner does not have yet; they fail today, or fail intermittently.
-Run them with:
-
-```sh
-cargo test --locked --release --test calibration -- --include-ignored --test-threads 1
-```
-
-A change that fixes one of those gaps should remove its `ignore` in the same pull
-request, adjusting the test if the fix changes the command line or the report
-fields. Do not remove an `ignore` only because the test passed on your machine.
-While any of them is still ignored, `cargo test --locked` reports ignored tests,
-which the [release policy](docs/release-policy.md) threshold of zero ignored Rust
-tests does not allow. A release therefore waits until these gaps are fixed,
-unless a maintainer amends that policy explicitly.
+in real time: offer accuracy at 100 and 1,000 offers/s, a fixed 20 ms delay, and
+a 1 s stall in open-loop, closed-loop and `--rate` runs. It takes about 30 s.
+These tests run on the wall clock; on a machine that is busy with other builds
+they can fail, so rerun them on a quiet machine before treating a failure as a
+regression. Do not loosen a tolerance or ignore a test without saying why in
+the same pull request.
 
 ## Pull requests and bug reports
 

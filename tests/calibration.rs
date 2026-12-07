@@ -7,18 +7,9 @@
 //!
 //! They run on the wall clock, so each one takes a few seconds and they are
 //! serialized (see `exclusive`). Tolerances are stated next to each assertion.
-//!
-//! Tests marked `#[ignore = "KNOWN GAP: ..."]` describe behaviour the runner
-//! does not have yet. They fail today, one of them only intermittently, and
-//! stay ignored so CI is green; run them with:
-//!
-//! ```sh
-//! cargo test --locked --release --test calibration -- --include-ignored --test-threads 1
-//! ```
-//!
-//! When a fix lands, remove its `ignore` attribute in the same change (adapting
-//! the test if the fix changes the interface). Until then the ignored tests
-//! count against the zero-ignored threshold in docs/release-policy.md.
+//! A failure on a machine busy with other builds can be noise: rerun on a quiet
+//! machine before treating it as a regression, and do not loosen a tolerance
+//! or ignore a test without saying why in the same change.
 
 use std::{
     fs,
@@ -361,17 +352,15 @@ fn workload(server: &Server, rate: u32, duration_ms: u64, actors: usize) -> Valu
         .unwrap_or_else(|_| panic!("workload JSON report\n{}", describe(&output)))
 }
 
-/// One closed-loop direct run: `get URL --duration-secs D --concurrency C`.
-/// Returns the saved run report (`runs[0].report`).
-fn direct(server: &Server, duration_secs: u32, concurrency: u16) -> Value {
+/// Runs the binary with `args` and `--output FILE` in a private directory and
+/// returns the saved document with the process output. The exit status is not
+/// checked: callers judge the report.
+fn saved_report(args: &[String]) -> (Value, Output) {
     let temp = Temp::new();
     let saved = temp.0.join("report.json");
     let output = Command::new(env!("CARGO_BIN_EXE_rusta-pitest"))
         .current_dir(&temp.0)
-        .arg("get")
-        .arg(format!("{}/calibrate", server.url))
-        .args(["--duration-secs", &duration_secs.to_string()])
-        .args(["--concurrency", &concurrency.to_string()])
+        .args(args)
         .arg("--output")
         .arg(&saved)
         .output()
@@ -380,10 +369,45 @@ fn direct(server: &Server, duration_secs: u32, concurrency: u16) -> Value {
         &fs::read(&saved).unwrap_or_else(|_| panic!("saved report\n{}", describe(&output))),
     )
     .unwrap_or_else(|error| panic!("saved report is not JSON: {error}\n{}", describe(&output)));
+    (document, output)
+}
+
+/// One closed-loop direct run: `get URL --duration-secs D --concurrency C`.
+/// Returns the saved run report (`runs[0].report`).
+fn direct(server: &Server, duration_secs: u32, concurrency: u16) -> Value {
+    let (document, output) = saved_report(&[
+        "get".into(),
+        format!("{}/calibrate", server.url),
+        "--duration-secs".into(),
+        duration_secs.to_string(),
+        "--concurrency".into(),
+        concurrency.to_string(),
+    ]);
     let report = document["runs"][0]["report"].clone();
     assert!(
         report.is_object(),
         "saved document has no runs[0].report: {document}\n{}",
+        describe(&output)
+    );
+    report
+}
+
+/// One fixed-rate direct run: `get URL --rate R --duration-secs D -c SLOTS`.
+/// Returns the saved workload report.
+fn rate(server: &Server, per_sec: u32, duration_secs: u32, slots: u16) -> Value {
+    let (report, output) = saved_report(&[
+        "get".into(),
+        format!("{}/calibrate", server.url),
+        "--rate".into(),
+        per_sec.to_string(),
+        "--duration-secs".into(),
+        duration_secs.to_string(),
+        "--concurrency".into(),
+        slots.to_string(),
+    ]);
+    assert!(
+        report["metrics"]["latency"].is_object(),
+        "saved --rate report has no metrics.latency: {report}\n{}",
         describe(&output)
     );
     report
@@ -412,30 +436,19 @@ fn direct_ms(latency: &Value, key: &str) -> f64 {
 
 /// Stated tolerance for on-time starts in the 1,000 rps test: 99% of started
 /// offers must start within 10 ms of their scheduled time (ten offer
-/// intervals, half the default `max_start_lag_ms` of 20). Not yet measured
-/// against a fixed scheduler; the scheduler change that removes the `ignore`
-/// must confirm it on CI and justify any change here.
+/// intervals, half the default `max_start_lag_ms` of 20). Timers fire on
+/// millisecond ticks, so 1-2 ms of start lag is normal (docs/workloads.md).
 const START_LAG_P99_MS: f64 = 10.0;
 
 /// At 1,000 offers/s for 5 s against an instant server, the scheduler must
 /// start at least 99.9% of offers (at most 5 of 5,000 skipped). The server has
 /// spare capacity (128 actors, sub-millisecond replies), so every skipped
-/// offer is the runner's own fault, not back-pressure. The 5-offer allowance
-/// also covers the last offer of the phase (scheduled 1 ms before the phase
-/// end), which is reported as scheduler_late if it cannot start before the
-/// phase ends.
+/// offer is the runner's own fault, not back-pressure.
 ///
 /// Starting is not enough: the plan allows 1 s of start lag (see `workload`),
 /// so the test also bounds `start_lag` p99. A fix that turns skipped offers
 /// into a late catch-up burst must not pass.
 #[test]
-#[ignore = "KNOWN GAP: by the documented skip rule (docs/workloads.md: an arrival \
-            'already superseded by its next scheduled arrival' is unsent) an \
-            offer is dropped as scheduler_late once the next offer is due; the \
-            timer has 1 ms resolution, so at 1,000 rps a wake-up one tick late \
-            drops the offer and about 9-51% are lost (measured on a loaded \
-            machine). Needs the scheduler fix, which must also update that doc \
-            passage and the unit test expired_slots_are_unsent_without_a_catch_up_burst"]
 fn open_loop_starts_999_per_mille_of_offers_at_1000_rps() {
     let _guard = exclusive();
     let server = Server::start(Behaviour::Fast);
@@ -463,16 +476,10 @@ fn open_loop_starts_999_per_mille_of_offers_at_1000_rps() {
 }
 
 /// At 100 offers/s (10 ms apart) against an instant server with 32 idle
-/// actors, every offer must start. The requirement this encodes: an offer
-/// that is late but still within `max_start_lag_ms` (1 s here) starts; it is
-/// not dropped because the next offer has become due. That is a change to the
-/// documented skip rule (docs/workloads.md, "already superseded by its next
-/// scheduled arrival"), so the scheduler fix must update that passage too.
+/// actors, every offer must start: an offer that is late but still within
+/// `max_start_lag_ms` (1 s here) starts instead of being skipped
+/// (docs/workloads.md, `catch_up_within_start_lag_allowance`).
 #[test]
-#[ignore = "KNOWN GAP: at 100 rps a wake-up more than 10 ms late drops the offer \
-            as scheduler_late (1-4 of 300 in about 2 of 5 runs on a loaded \
-            machine; one offer was also lost at 100 rps on a hosted macOS \
-            runner); flaky today, not a constant failure; needs the scheduler fix"]
 fn open_loop_starts_every_offer_at_100_rps() {
     let _guard = exclusive();
     let server = Server::start(Behaviour::Fast);
@@ -558,23 +565,8 @@ fn open_loop_measures_a_fixed_20ms_delay_as_20ms() {
     let server = Server::start(Behaviour::Delay(DELAY));
     // 100 offers/s with ~2 in flight; 16 actors leave ample headroom.
     let report = workload(&server, 100, 3000, 16);
-    // Allowance for the scheduler KNOWN GAP (see
-    // `open_loop_starts_every_offer_at_100_rps`): this test is about the
-    // measured delay, so it only needs enough samples for the percentiles.
-    // Make this `== 300` in the change that removes that `ignore`.
     let passed = count(&report["counts"], "passed");
-    assert!(
-        passed >= 270,
-        "fewer than 90% of offers passed: {}",
-        report["counts"]
-    );
-    if passed < 300 {
-        eprintln!(
-            "note: {} of 300 offers did not pass: {}",
-            300 - passed,
-            report["counts"]
-        );
-    }
+    assert_eq!(passed, 300, "{}", report["counts"]);
     let latency = &report["metrics"]["latency"];
     assert_eq!(count(latency, "samples"), passed, "{latency}");
     assert_measures_delay(
@@ -611,9 +603,10 @@ fn direct_mode_measures_a_fixed_20ms_delay_as_20ms() {
 // ---------------------------------------------------------------------------
 
 /// The server freezes for 1 s, starting 2 s into a 5 s run (20% of the run).
+const STALL_LENGTH: Duration = Duration::from_secs(1);
 const STALL: Behaviour = Behaviour::Stall {
     after: Duration::from_secs(2),
-    length: Duration::from_secs(1),
+    length: STALL_LENGTH,
 };
 /// A request that hits the start of the stall waits close to the full second;
 /// allow 50 ms for where exactly the first in-stall request lands.
@@ -631,16 +624,7 @@ fn open_loop_reports_a_one_second_stall_in_max_and_p99() {
     let report = workload(&server, 100, 5000, 128);
     let counts = &report["counts"];
     assert_eq!(counts["offered"], 500, "{counts}");
-    // Allowance for the scheduler KNOWN GAP (see the offer tests): require only
-    // that 90% of offers started. Make this `== 500` when that ignore is removed.
-    let started = count(counts, "started");
-    assert!(started >= 450, "fewer than 90% of offers started: {counts}");
-    if started < 500 {
-        eprintln!(
-            "note: {} of 500 offers did not start: {counts}",
-            500 - started
-        );
-    }
+    assert_eq!(counts["started"], 500, "{counts}");
     for metric in ["latency", "scheduled_to_terminal"] {
         let hist = &report["metrics"][metric];
         let max = ms(&hist["max_ms"], "max_ms");
@@ -661,58 +645,55 @@ fn open_loop_reports_a_one_second_stall_in_max_and_p99() {
 }
 
 /// Closed loop, one worker, 5 s. The one request caught by the stall takes
-/// ~1 s; the report must expose a maximum so that stall can be seen at all.
-/// Today the direct report has p50/p95/p99 only, and the p99 of more than
-/// 100,000 fast samples cannot show one slow one.
-///
-/// `max_us` is the proposed field name, following `p50_us`/`p95_us`/`p99_us`;
-/// the direct-mode change owns the schema and may rename it here.
+/// ~1 s. Closed-loop percentiles cannot show it (the p99 of more than 100,000
+/// fast samples is a fast sample), so the report's maximum must.
 #[test]
-#[ignore = "KNOWN GAP: direct-mode reports have no latency max (p50/p95/p99 only), \
-            so a 1 s stall is invisible; needs the direct-mode reporting fix"]
 fn direct_mode_reports_a_one_second_stall_in_max() {
     let _guard = exclusive();
     let server = Server::start(STALL);
     let report = direct(&server, 5, 1);
     let latency = &report["metrics"]["latency"];
-    let max_us = latency
-        .get("max_us")
-        .unwrap_or_else(|| panic!("direct report has no latency max_us: {latency}"));
-    let max = ms(max_us, "max_us") / 1000.0;
+    let max = direct_ms(latency, "max_us");
     assert!(
         max >= STALL_VISIBLE_MS,
         "max {max} ms hides the 1 s stall: {latency}"
     );
+    assert!(
+        max < 1500.0,
+        "max {max} ms is longer than the stall: {latency}"
+    );
 }
 
-/// Coordinated omission: a closed-loop worker stops sending while the server is
-/// frozen, so the frozen 20% of the run contributes one sample instead of the
-/// ~20% of requests a fixed-rate client would have sent into it. The saved
-/// document already declares `measurement.load_model = "closed_loop"`, and a
-/// sub-millisecond p99 is a true statement about the requests that were sent.
-/// The gap is that no latency figure in the report lets a reader see that the
-/// server was unavailable for a fifth of the run.
-///
-/// This test encodes ONE acceptable fix: the default `p99_us` is corrected for
-/// the omitted requests. The other acceptable fix leaves `p99_us` as
-/// closed-loop service time and reports the stall-aware tail elsewhere (a
-/// separately named corrected percentile, or a fixed-rate option). If the
-/// direct-mode change takes that route, retarget the assertion below at that
-/// field or flag in the same change; do not back-fill `p99_us` only to make
-/// this test pass.
+/// `--rate` offers per second for the coordinated-omission test, and its
+/// request slots (`-c`). Each slot holds one request, so there must be at least
+/// rate × stall length slots, or offers made during the stall go unsent as
+/// `actor_busy` instead of being measured.
+const RATE_PER_SEC: u32 = 100;
+const RATE_SLOTS: u16 = 128;
+const _: () = assert!(RATE_SLOTS as u64 >= RATE_PER_SEC as u64 * STALL_LENGTH.as_secs());
+
+/// Coordinated omission. A closed-loop worker stops sending while the server is
+/// frozen, so the frozen 20% of the run contributes one sample and the
+/// closed-loop p99 stays under 1 ms: it describes the requests that were sent
+/// (closed-loop service time; the max test above shows the stall). A `--rate`
+/// run keeps offering on schedule, so about 20% of its requests wait in the
+/// stall, and its p99 must show it: with a uniform 0-1 s wait for those, the
+/// true p99 is about 950 ms, and the test requires 500 ms. It judges the
+/// latency fields only, not the exit status.
 #[test]
-#[ignore = "KNOWN GAP: closed-loop direct mode suffers coordinated omission; no \
-            latency figure in the report shows a server frozen 20% of the run \
-            (p99 stays under 1 ms); needs the direct-mode fix. The p99_us \
-            assertion is provisional: see the test comment"]
-fn direct_mode_p99_does_not_hide_a_server_frozen_20_percent_of_the_run() {
+fn rate_mode_p99_shows_a_server_frozen_20_percent_of_the_run() {
     let _guard = exclusive();
     let server = Server::start(STALL);
-    let report = direct(&server, 5, 1);
+    let report = rate(&server, RATE_PER_SEC, 5, RATE_SLOTS);
     let latency = &report["metrics"]["latency"];
-    let p99 = direct_ms(latency, "p99_us");
+    let p99 = ms(&latency["p99_ms"], "p99_ms");
+    let max = ms(&latency["max_ms"], "max_ms");
     assert!(
         p99 >= 500.0,
-        "reported p99 {p99} ms for a server frozen 20% of the run: {latency}"
+        "--rate p99 {p99} ms hides a server frozen 20% of the run: {latency}"
+    );
+    assert!(
+        max >= STALL_VISIBLE_MS,
+        "--rate max {max} ms hides the 1 s stall: {latency}"
     );
 }
