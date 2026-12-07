@@ -551,8 +551,11 @@ both sequences, their pass criteria, and the measured peak. Warmup failures
 are diagnostic. The same HTTP client is reused across all trials.
 
 Each sustained trial offers a fixed request rate over its arrival window.
-Late offers and offers without a client slot count as unsent. Check those
-reasons when the generator hits a limit during a trial. A burst
+Sustained trials and warmup run on the `workload run` scheduler, so the same
+rule applies: an offer is late only when it cannot start within
+`max_start_lag_ms`. Any free client slot takes an arrival. Late offers and
+offers without a client slot count as unsent. Check those reasons when the
+generator hits a limit during a trial. A burst
 releases its client tasks from a shared start gate and sends one request
 per task. Actual starts can differ by scheduler and network timing. Each
 trial drains before the next one starts. Ctrl-C stops further admission
@@ -575,7 +578,9 @@ For each sequence, `configured_ceiling` is its largest configured level.
 is null when the first level fails or any confirmation fails.
 Ordered trials report the ceiling and level, attempt type, the measured
 peak number of client requests in flight, status counts, counts with no
-HTTP status, and failure or unsent reasons. HTTP status counts include any
+HTTP status, and failure or unsent reasons. `cancelled` counts started
+requests that a sustained trial's drain bound, its HTTP timeout plus one
+second, stopped before their own timeout. HTTP status counts include any
 observed status, including a status received before a response body failed.
 
 `successful_requests_per_sec` divides passing requests by the trial's

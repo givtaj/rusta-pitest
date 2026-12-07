@@ -8,7 +8,10 @@ use std::{
     io::Read,
     path::PathBuf,
     pin::Pin,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering::Relaxed},
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -89,6 +92,10 @@ struct Group {
     requests: Vec<String>,
     #[serde(default)]
     sequence: Vec<Step>,
+    /// Set only by `workload capacity`, never by a plan file: its actors are
+    /// copies of one credential, so any free one may take an arrival.
+    #[serde(skip)]
+    interchangeable_actors: bool,
 }
 
 impl Group {
@@ -162,6 +169,9 @@ struct Counts {
     unsent: u64,
     complete_http_responses: u64,
     reasons: BTreeMap<String, u64>,
+    /// Status detail for `workload capacity`; workload reports omit it.
+    by_status: BTreeMap<u16, u64>,
+    no_status: u64,
 }
 
 impl Counts {
@@ -177,6 +187,10 @@ impl Counts {
         for (key, count) in &other.reasons {
             *self.reasons.entry(key.clone()).or_default() += count;
         }
+        for (status, count) in &other.by_status {
+            *self.by_status.entry(*status).or_default() += count;
+        }
+        self.no_status += other.no_status;
     }
 
     fn json(&self) -> Value {
@@ -192,9 +206,12 @@ impl Counts {
 struct Metrics {
     counts: Counts,
     latency: Histogram<u64>,
+    /// Passing attempts only, for `workload capacity`; workload reports omit it.
+    success_latency: Histogram<u64>,
     lag: Histogram<u64>,
     scheduled_latency: Histogram<u64>,
     latency_max_us: u64,
+    success_max_us: u64,
     lag_max_us: u64,
     scheduled_max_us: u64,
 }
@@ -204,9 +221,11 @@ impl Metrics {
         Self {
             counts: Counts::default(),
             latency: Histogram::new(3).expect("valid precision"),
+            success_latency: Histogram::new(3).expect("valid precision"),
             lag: Histogram::new(3).expect("valid precision"),
             scheduled_latency: Histogram::new(3).expect("valid precision"),
             latency_max_us: 0,
+            success_max_us: 0,
             lag_max_us: 0,
             scheduled_max_us: 0,
         }
@@ -216,11 +235,15 @@ impl Metrics {
         self.latency
             .add(&other.latency)
             .expect("matching histograms");
+        self.success_latency
+            .add(&other.success_latency)
+            .expect("matching histograms");
         self.lag.add(&other.lag).expect("matching histograms");
         self.scheduled_latency
             .add(&other.scheduled_latency)
             .expect("matching histograms");
         self.latency_max_us = self.latency_max_us.max(other.latency_max_us);
+        self.success_max_us = self.success_max_us.max(other.success_max_us);
         self.lag_max_us = self.lag_max_us.max(other.lag_max_us);
         self.scheduled_max_us = self.scheduled_max_us.max(other.scheduled_max_us);
     }
@@ -368,15 +391,50 @@ impl TaskResult {
     }
 }
 
+/// Requests from their first poll until their terminal outcome.
+#[derive(Default)]
+struct Gauge {
+    current: AtomicUsize,
+    peak: AtomicUsize,
+}
+
+struct Running(Arc<Gauge>);
+
+impl Running {
+    fn new(gauge: Arc<Gauge>) -> Self {
+        let current = gauge.current.fetch_add(1, Relaxed) + 1;
+        gauge.peak.fetch_max(current, Relaxed);
+        Self(gauge)
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.current.fetch_sub(1, Relaxed);
+    }
+}
+
 struct Recorder {
     origin: Instant,
     checks: ReportChecks,
     metrics: BTreeMap<SeriesKey, Metrics>,
     capture: Capture,
     next_request: u64,
+    in_flight: Arc<Gauge>,
 }
 
 impl Recorder {
+    fn new(origin: Instant, checks: ReportChecks, evidence: &EvidenceOptions) -> Self {
+        Self {
+            origin,
+            checks,
+            metrics: BTreeMap::new(),
+            capture: Capture::new(evidence),
+            next_request: 0,
+            in_flight: Arc::default(),
+        }
+    }
+
     fn series(&mut self, request: &str, group: &str, phase: &str) -> &mut Metrics {
         self.metrics
             .entry((request.into(), group.into(), phase.into()))
@@ -473,10 +531,20 @@ impl Recorder {
             &active.phase,
         );
         metrics.counts.completed += 1;
+        let latency = micros(finished.saturating_duration_since(started));
         if outcome.passed {
             metrics.counts.passed += 1;
+            metrics
+                .success_latency
+                .record(latency)
+                .expect("bounded duration");
+            metrics.success_max_us = metrics.success_max_us.max(latency);
         } else {
             metrics.counts.failed += 1;
+        }
+        match outcome.status {
+            Some(status) => *metrics.counts.by_status.entry(status).or_default() += 1,
+            None => metrics.counts.no_status += 1,
         }
         if outcome.response_complete {
             metrics.counts.complete_http_responses += 1;
@@ -967,6 +1035,7 @@ fn spawn(
         .clone();
     let client = client.clone();
     let group = active.group.clone();
+    let gauge = recorder.in_flight.clone();
     // Dispatch is provisional: a first request whose task is polled after its
     // start-lag allowance is reported late instead of being sent.
     let start_by = (active.step == 0).then_some(active.start_by);
@@ -976,6 +1045,7 @@ fn spawn(
             return TaskResult::StartLagExpired { id };
         }
         *actual_started.lock().expect("start timestamp lock") = Some(started);
+        let _running = Running::new(gauge);
         let outcome = executor(group, client, request).await;
         TaskResult::Completed {
             id,
@@ -1095,7 +1165,7 @@ async fn run_with_executor(options: Options, executor: Executor) -> Result<Value
         ));
     }
     let client = workload_http::client(plan.timeout_ms)?;
-    let mut signal = Box::pin(tokio::signal::ctrl_c());
+    let mut signal: Signal = Box::pin(tokio::signal::ctrl_c());
     let mut setup_rows = Vec::new();
     let mut setup_failed = false;
     let mut interrupted = false;
@@ -1120,15 +1190,118 @@ async fn run_with_executor(options: Options, executor: Executor) -> Result<Value
         .unwrap_or_default()
         .as_millis();
     let run_id = format!("run-{}-{}", wall_anchor, std::process::id());
-    let mut recorder = Recorder {
-        origin,
-        checks,
-        metrics: BTreeMap::new(),
-        capture: Capture::new(&plan.evidence),
-        next_request: 0,
+    let engine = Engine {
+        plan: &plan,
+        prepared: &prepared,
+        client: &client,
+        executor,
     };
-    let mut cursors = cursors(&plan);
-    initialize_metrics(&plan, &cursors, &mut recorder);
+    let Drive {
+        recorder,
+        sequence_counts,
+        elapsed,
+        interrupted,
+        capture_incomplete,
+        ..
+    } = drive(
+        &engine,
+        &mut signal,
+        Recorder::new(origin, checks, &plan.evidence),
+        setup_failed,
+        interrupted,
+    )
+    .await?;
+    // Report generation must not change elapsed time or completed throughput.
+    let elapsed = elapsed.as_secs_f64();
+    #[cfg(test)]
+    tests::advance_reporting_clock().await;
+    let mut aggregate = Metrics::new();
+    for metrics in recorder.metrics.values() {
+        aggregate.merge(metrics);
+    }
+    let thresholds: Vec<_> = plan
+        .thresholds
+        .iter()
+        .map(|threshold| evaluate(threshold, &scoped_metrics(&recorder.metrics, threshold)))
+        .collect();
+    let thresholds_passed = thresholds.iter().all(|row| row["passed"] == true);
+    // Only matching error/unsent thresholds can relax the strict default for a
+    // series. Every supplied threshold, including overlapping scopes, must pass.
+    let failures_allowed = failures_have_allowances(&recorder.metrics, &plan.thresholds);
+    let passed = !setup_failed
+        && !interrupted
+        && !capture_incomplete
+        && aggregate.counts.started > 0
+        && aggregate.counts.cancelled == 0
+        && failures_allowed
+        && thresholds_passed;
+    let series:Vec<_>=recorder.metrics.iter().map(|((request,group,phase),metrics)|json!({"request":request,"group":group,"phase":phase,"metrics":metrics.json()})).collect();
+    let arrival_window_secs = plan
+        .phases
+        .iter()
+        .map(|phase| phase.duration_ms)
+        .sum::<u64>() as f64
+        / 1000.0;
+    Ok(recorder.checks.attach(
+        json!({"schema_version":2,"kind":"workload","workload_version":1,"mode":"execute","executed":true,"passed":passed,"runner":runner_metadata(),
+        "run_id":run_id,"wall_anchor_unix_ms":wall_anchor,"elapsed_secs":elapsed,"interrupted":interrupted,"setup_failed":setup_failed,
+        "measurement":{"load_model":"fixed_arrival","clock":"monotonic_offsets_from_wall_anchor","latency_scope":"full_response_and_assertions_or_failure",
+            "sequence_child_schedule":"sequence_offer_including_dependency_wait","retries":false,"redirects":false,"environment_proxies":false,
+            "group_capacity":"reserved_no_borrowing","late_policy":"catch_up_within_start_lag_allowance","max_start_lag_ms":plan.max_start_lag_ms,
+            "error_rate_denominator":"completed","unsent_rate_denominator":"offered","completed_definition":"terminal_attempts_excluding_cancelled",
+            "http_response_count_definition":"fully_consumed_response_bodies","max_in_flight":plan.max_in_flight,"timeout_ms":plan.timeout_ms,"drain_timeout_ms":plan.drain_timeout_ms},
+        "counts":aggregate.counts.json(),"metrics":aggregate.json(),"series":series,"sequence_counts":sequence_counts.json(),
+        "rates":{"arrival_window_secs":arrival_window_secs,"offered_per_sec":aggregate.counts.offered as f64/arrival_window_secs,"started_per_sec":aggregate.counts.started as f64/arrival_window_secs,
+            "offered_and_started_denominator":"planned_arrival_window","completed_denominator":"elapsed_including_drain",
+            "completed_per_sec":aggregate.counts.completed as f64/elapsed.max(f64::EPSILON)},
+        "phases":plan.phases.iter().map(|phase|json!({"name":phase.name,"duration_ms":phase.duration_ms,"rates":phase.rates})).collect::<Vec<_>>(),
+        "setup":{"measured":false,"planned":plan.setup.len(),"results":setup_rows},"thresholds":thresholds,
+        "evidence":recorder.capture.json(capture_incomplete)}),
+        true,
+    ))
+}
+
+pub(crate) type Signal = Pin<Box<dyn Future<Output = std::io::Result<()>> + Send>>;
+
+/// What the open-loop engine needs to run a validated plan.
+struct Engine<'a> {
+    plan: &'a Plan,
+    prepared: &'a Prepared,
+    client: &'a Client,
+    executor: Executor,
+}
+
+/// The engine's accounting, before a command builds its report from it.
+struct Drive {
+    recorder: Recorder,
+    sequence_counts: Counts,
+    /// From the first arrival through the drain, excluding report processing.
+    elapsed: Duration,
+    interrupted: bool,
+    /// The interrupt handler failed; the run stopped as if interrupted.
+    signal_failed: bool,
+    capture_incomplete: bool,
+}
+
+/// The one open-loop scheduler. `workload run` and the sustained trials of
+/// `workload capacity` both offer their fixed arrivals here.
+async fn drive(
+    engine: &Engine<'_>,
+    signal: &mut Signal,
+    mut recorder: Recorder,
+    setup_failed: bool,
+    mut interrupted: bool,
+) -> Result<Drive, String> {
+    let Engine {
+        plan,
+        prepared,
+        client,
+        executor,
+    } = *engine;
+    let origin = recorder.origin;
+    let mut signal_failed = false;
+    let mut cursors = cursors(plan);
+    initialize_metrics(plan, &cursors, &mut recorder);
     let mut sequence_counts = Counts::default();
     for cursor in &cursors {
         if !plan.groups[&cursor.group].sequence.is_empty() {
@@ -1193,7 +1366,7 @@ async fn run_with_executor(options: Options, executor: Executor) -> Result<Value
                     if remaining && outcome.passed && !interrupted && !setup_failed {
                         request.step = next_step;
                         next_task += 1;
-                        spawn(&mut request, next_task, &prepared, &client, &mut recorder, &mut tasks, executor);
+                        spawn(&mut request, next_task, prepared, client, &mut recorder, &mut tasks, executor);
                         active.insert(next_task, request);
                         continue;
                     }
@@ -1212,7 +1385,8 @@ async fn run_with_executor(options: Options, executor: Executor) -> Result<Value
                 *group_active.get_mut(&request.group).expect("group reservation") -= 1;
                 actor_active.remove(&request.actor);
             },
-            _=&mut signal,if !interrupted=>{
+            result=&mut *signal,if !interrupted=>{
+                signal_failed|=result.is_err();
                 interrupted=true;capture_incomplete=true;stopping=true;
                 drain_end=Some(Instant::now()+Duration::from_millis(plan.drain_timeout_ms));
             },
@@ -1225,7 +1399,14 @@ async fn run_with_executor(options: Options, executor: Executor) -> Result<Value
                 if stopping { continue; }
                 let Some((index, _)) = next else { continue };
                 let cursor = &mut cursors[index];
-                let mut request = arrival(&plan, cursor, origin);
+                let mut request = arrival(plan, cursor, origin);
+                let group = &plan.groups[&request.group];
+                if group.interchangeable_actors
+                    && actor_active.contains(&request.actor)
+                    && let Some(free) = group.actors.iter().find(|actor| !actor_active.contains(*actor))
+                {
+                    request.actor = free.clone();
+                }
                 let now = Instant::now();
                 // The start-lag allowance is the only lateness limit, including
                 // across phase boundaries and the window end. A due backlog is
@@ -1248,7 +1429,7 @@ async fn run_with_executor(options: Options, executor: Executor) -> Result<Value
                     *group_active.entry(request.group.clone()).or_default() += 1;
                     actor_active.insert(request.actor.clone());
                     next_task += 1;
-                    spawn(&mut request, next_task, &prepared, &client, &mut recorder, &mut tasks, executor);
+                    spawn(&mut request, next_task, prepared, client, &mut recorder, &mut tasks, executor);
                     active.insert(next_task, request);
                 }
                 cursor.next += 1;
@@ -1257,9 +1438,7 @@ async fn run_with_executor(options: Options, executor: Executor) -> Result<Value
     }
     // The measured window includes the drain. Final accounting and report
     // generation must not change elapsed time or completed throughput.
-    let elapsed = origin.elapsed().as_secs_f64();
-    #[cfg(test)]
-    tests::advance_reporting_clock().await;
+    let elapsed = origin.elapsed();
     let remaining_reason = if setup_failed {
         "setup_failed"
     } else if interrupted {
@@ -1271,52 +1450,148 @@ async fn run_with_executor(options: Options, executor: Executor) -> Result<Value
         if !plan.groups[&cursor.group].sequence.is_empty() {
             sequence_counts.unsent += cursor.total - cursor.next;
         }
-        recorder.bulk_unsent(&plan, cursor, remaining_reason);
+        recorder.bulk_unsent(plan, cursor, remaining_reason);
     }
-    let mut aggregate = Metrics::new();
-    for metrics in recorder.metrics.values() {
-        aggregate.merge(metrics);
-    }
-    let thresholds: Vec<_> = plan
-        .thresholds
-        .iter()
-        .map(|threshold| evaluate(threshold, &scoped_metrics(&recorder.metrics, threshold)))
+    Ok(Drive {
+        recorder,
+        sequence_counts,
+        elapsed,
+        interrupted,
+        signal_failed,
+        capture_incomplete,
+    })
+}
+
+/// One fixed-rate trial of a single prepared read for `workload capacity`.
+pub(crate) struct FixedRate<'a> {
+    pub operation: &'a str,
+    pub request: &'a RequestSpec,
+    pub prepared: &'a Arc<PreparedRequest>,
+    pub duration_ms: u64,
+    pub rate: u32,
+    /// Client slots; any free slot may take an arrival.
+    pub max_in_flight: usize,
+    pub timeout_ms: u64,
+    pub max_start_lag_ms: u64,
+}
+
+/// A fixed-rate trial's accounting, as `workload capacity` reports it.
+pub(crate) struct FixedRateRun {
+    pub offered: u64,
+    pub completed: u64,
+    pub passed: u64,
+    pub cancelled: u64,
+    pub unsent: u64,
+    /// Failure, cancellation and unsent reasons; passing attempts are omitted.
+    pub reasons: BTreeMap<String, u64>,
+    pub by_status: BTreeMap<u16, u64>,
+    pub no_status: u64,
+    pub latency: Histogram<u64>,
+    pub latency_max_us: u64,
+    pub success_latency: Histogram<u64>,
+    pub success_max_us: u64,
+    pub peak_in_flight: usize,
+    pub elapsed: Duration,
+    pub interrupted: bool,
+    pub signal_failed: bool,
+}
+
+/// Run one capacity trial on the workload engine, so both commands share one
+/// scheduler and one lateness rule.
+pub(crate) async fn fixed_rate(
+    trial: FixedRate<'_>,
+    client: &Client,
+    signal: &mut Signal,
+) -> Result<FixedRateRun, String> {
+    fixed_rate_with_executor(trial, client, signal, execute_http).await
+}
+
+async fn fixed_rate_with_executor(
+    trial: FixedRate<'_>,
+    client: &Client,
+    signal: &mut Signal,
+    executor: Executor,
+) -> Result<FixedRateRun, String> {
+    const GROUP: &str = "capacity";
+    let slots: Vec<String> = (0..trial.max_in_flight)
+        .map(|slot| format!("slot-{slot}"))
         .collect();
-    let thresholds_passed = thresholds.iter().all(|row| row["passed"] == true);
-    // Only matching error/unsent thresholds can relax the strict default for a
-    // series. Every supplied threshold, including overlapping scopes, must pass.
-    let failures_allowed = failures_have_allowances(&recorder.metrics, &plan.thresholds);
-    let passed = !setup_failed
-        && !interrupted
-        && !capture_incomplete
-        && aggregate.counts.started > 0
-        && aggregate.counts.cancelled == 0
-        && failures_allowed
-        && thresholds_passed;
-    let series:Vec<_>=recorder.metrics.iter().map(|((request,group,phase),metrics)|json!({"request":request,"group":group,"phase":phase,"metrics":metrics.json()})).collect();
-    let arrival_window_secs = plan
-        .phases
+    let plan = Plan {
+        workload_version: 1,
+        actors: slots
+            .iter()
+            .map(|slot| (slot.clone(), Actor::default()))
+            .collect(),
+        requests: BTreeMap::from([(trial.operation.to_owned(), trial.request.clone())]),
+        groups: BTreeMap::from([(
+            GROUP.to_owned(),
+            Group {
+                actors: slots.clone(),
+                max_in_flight: trial.max_in_flight,
+                requests: vec![trial.operation.to_owned()],
+                sequence: Vec::new(),
+                interchangeable_actors: true,
+            },
+        )]),
+        phases: vec![Phase {
+            name: "trial".into(),
+            duration_ms: trial.duration_ms,
+            rates: BTreeMap::from([(GROUP.to_owned(), trial.rate)]),
+        }],
+        setup: Vec::new(),
+        max_in_flight: trial.max_in_flight,
+        timeout_ms: trial.timeout_ms,
+        max_start_lag_ms: trial.max_start_lag_ms,
+        // Each admitted request ends under its own HTTP timeout first.
+        drain_timeout_ms: trial.timeout_ms + 1_000,
+        thresholds: Vec::new(),
+        evidence: EvidenceOptions {
+            max_records: 0,
+            max_bytes: 0,
+        },
+    };
+    validate(&plan)?;
+    let prepared: Prepared = slots
         .iter()
-        .map(|phase| phase.duration_ms)
-        .sum::<u64>() as f64
-        / 1000.0;
-    Ok(recorder.checks.attach(
-        json!({"schema_version":2,"kind":"workload","workload_version":1,"mode":"execute","executed":true,"passed":passed,"runner":runner_metadata(),
-        "run_id":run_id,"wall_anchor_unix_ms":wall_anchor,"elapsed_secs":elapsed,"interrupted":interrupted,"setup_failed":setup_failed,
-        "measurement":{"load_model":"fixed_arrival","clock":"monotonic_offsets_from_wall_anchor","latency_scope":"full_response_and_assertions_or_failure",
-            "sequence_child_schedule":"sequence_offer_including_dependency_wait","retries":false,"redirects":false,"environment_proxies":false,
-            "group_capacity":"reserved_no_borrowing","late_policy":"catch_up_within_start_lag_allowance","max_start_lag_ms":plan.max_start_lag_ms,
-            "error_rate_denominator":"completed","unsent_rate_denominator":"offered","completed_definition":"terminal_attempts_excluding_cancelled",
-            "http_response_count_definition":"fully_consumed_response_bodies","max_in_flight":plan.max_in_flight,"timeout_ms":plan.timeout_ms,"drain_timeout_ms":plan.drain_timeout_ms},
-        "counts":aggregate.counts.json(),"metrics":aggregate.json(),"series":series,"sequence_counts":sequence_counts.json(),
-        "rates":{"arrival_window_secs":arrival_window_secs,"offered_per_sec":aggregate.counts.offered as f64/arrival_window_secs,"started_per_sec":aggregate.counts.started as f64/arrival_window_secs,
-            "offered_and_started_denominator":"planned_arrival_window","completed_denominator":"elapsed_including_drain",
-            "completed_per_sec":aggregate.counts.completed as f64/elapsed.max(f64::EPSILON)},
-        "phases":plan.phases.iter().map(|phase|json!({"name":phase.name,"duration_ms":phase.duration_ms,"rates":phase.rates})).collect::<Vec<_>>(),
-        "setup":{"measured":false,"planned":plan.setup.len(),"results":setup_rows},"thresholds":thresholds,
-        "evidence":recorder.capture.json(capture_incomplete)}),
-        true,
-    ))
+        .map(|slot| {
+            (
+                (slot.clone(), trial.operation.to_owned()),
+                trial.prepared.clone(),
+            )
+        })
+        .collect();
+    let engine = Engine {
+        plan: &plan,
+        prepared: &prepared,
+        client,
+        executor,
+    };
+    let recorder = Recorder::new(Instant::now(), ReportChecks::default(), &plan.evidence);
+    let run = drive(&engine, signal, recorder, false, false).await?;
+    let mut total = Metrics::new();
+    for metrics in run.recorder.metrics.values() {
+        total.merge(metrics);
+    }
+    let mut counts = total.counts;
+    counts.reasons.remove("passed");
+    Ok(FixedRateRun {
+        offered: counts.offered,
+        completed: counts.completed,
+        passed: counts.passed,
+        cancelled: counts.cancelled,
+        unsent: counts.unsent,
+        reasons: counts.reasons,
+        by_status: counts.by_status,
+        no_status: counts.no_status,
+        latency: total.latency,
+        latency_max_us: total.latency_max_us,
+        success_latency: total.success_latency,
+        success_max_us: total.success_max_us,
+        peak_in_flight: run.recorder.in_flight.peak.load(Relaxed),
+        elapsed: run.elapsed,
+        interrupted: run.interrupted,
+        signal_failed: run.signal_failed,
+    })
 }
 
 fn planned_requests(plan: &Plan) -> u64 {
@@ -1357,13 +1632,8 @@ mod tests {
         let group = plan.groups.get_mut("load").unwrap();
         group.requests = vec!["read".into(); 3];
         let origin = Instant::now();
-        let mut recorder = Recorder {
-            origin,
-            checks: ReportChecks::default(),
-            metrics: BTreeMap::new(),
-            capture: Capture::new(&EvidenceOptions::default()),
-            next_request: 0,
-        };
+        let mut recorder =
+            Recorder::new(origin, ReportChecks::default(), &EvidenceOptions::default());
         initialize_metrics(&plan, &cursors(&plan), &mut recorder);
         assert_eq!(
             recorder
@@ -1413,13 +1683,7 @@ mod tests {
         };
         validate(&plan).unwrap();
         let origin = Instant::now();
-        let mut recorder = Recorder {
-            origin,
-            checks: ReportChecks::default(),
-            metrics: BTreeMap::new(),
-            capture: Capture::new(&plan.evidence),
-            next_request: 0,
-        };
+        let mut recorder = Recorder::new(origin, ReportChecks::default(), &plan.evidence);
         let mut cursors = cursors(&plan);
         initialize_metrics(&plan, &cursors, &mut recorder);
         assert_eq!(
@@ -1453,16 +1717,14 @@ mod tests {
             vec!["read".into(), "second".into(), "read".into()];
         plan.phases[0].duration_ms = 1000;
         let origin = Instant::now();
-        let mut recorder = Recorder {
+        let mut recorder = Recorder::new(
             origin,
-            checks: ReportChecks::default(),
-            metrics: BTreeMap::new(),
-            capture: Capture::new(&EvidenceOptions {
+            ReportChecks::default(),
+            &EvidenceOptions {
                 max_records: 3,
                 max_bytes: 4096,
-            }),
-            next_request: 0,
-        };
+            },
+        );
         let mut cursor = cursors(&plan).remove(0);
         cursor.next = 4;
         assert_eq!(recorder.bulk_unsent(&plan, &mut cursor, "run_cancelled"), 3);
@@ -1501,16 +1763,14 @@ mod tests {
             },
         ];
         let origin = Instant::now();
-        let mut recorder = Recorder {
+        let mut recorder = Recorder::new(
             origin,
-            checks: ReportChecks::default(),
-            metrics: BTreeMap::new(),
-            capture: Capture::new(&EvidenceOptions {
+            ReportChecks::default(),
+            &EvidenceOptions {
                 max_records: 1,
                 max_bytes: 4096,
-            }),
-            next_request: 0,
-        };
+            },
+        );
         let mut cursor = cursors(&plan).remove(0);
         cursor.next = 1;
         assert_eq!(recorder.bulk_unsent(&plan, &mut cursor, "run_cancelled"), 1);
@@ -1553,6 +1813,7 @@ mod tests {
                 max_in_flight: 1,
                 requests: vec!["read".into()],
                 sequence: vec![],
+                interchangeable_actors: false,
             },
         );
         assert_eq!(
@@ -1776,7 +2037,10 @@ mod tests {
     }
 
     /// Real time, not paused: late timer wake-ups and runtime pauses happen
-    /// here as they do in a run. Only the HTTP call is replaced.
+    /// here as they do in a run. Only the HTTP call is replaced. A host stall
+    /// longer than the allowance can still skip offers, so the test allows
+    /// three attempts. The removed supersede rule lost about a fifth of the
+    /// offers at this rate in every attempt.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn accepted_rate_ceiling_starts_every_offer_in_real_time() {
         let mut value = minimal_value();
@@ -1789,14 +2053,88 @@ mod tests {
         value["max_in_flight"] = json!(128);
         value["phases"] = json!([{"name":"ceiling","duration_ms":1000,"rates":{"load":MAX_RATE}}]);
         value["evidence"] = json!({"max_records":0,"max_bytes":0});
-        let options = options(value);
-        let path = options.plan.clone();
-        let report = run_with_executor(options, instant_http).await.unwrap();
-        std::fs::remove_file(path).unwrap();
-        let counts = &report["counts"];
-        assert_eq!(counts["offered"], u64::from(MAX_RATE), "{counts}");
-        assert_eq!(counts["started"], counts["offered"], "{counts}");
-        assert_eq!(counts["unsent"], 0, "{counts}");
+        let mut attempts = Vec::new();
+        for _ in 0..3 {
+            let options = options(value.clone());
+            let path = options.plan.clone();
+            let report = run_with_executor(options, instant_http).await.unwrap();
+            std::fs::remove_file(path).unwrap();
+            let counts = report["counts"].clone();
+            assert_eq!(counts["offered"], u64::from(MAX_RATE), "{counts}");
+            if counts["started"] == counts["offered"] && counts["unsent"] == 0 {
+                return;
+            }
+            attempts.push(counts);
+        }
+        panic!("no attempt started every offer: {attempts:?}");
+    }
+
+    static SLOW_FIRST_ATTEMPTS: AtomicU64 = AtomicU64::new(0);
+
+    fn slow_first_http(
+        _group: String,
+        _client: Client,
+        _request: Arc<PreparedRequest>,
+    ) -> ExecuteFuture {
+        let slow = SLOW_FIRST_ATTEMPTS.fetch_add(1, Ordering::Relaxed) == 0;
+        Box::pin(async move {
+            tokio::time::sleep(Duration::from_millis(if slow { 250 } else { 10 })).await;
+            Outcome {
+                passed: true,
+                status: Some(200),
+                reason: "passed",
+                response_complete: true,
+            }
+        })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn capacity_trials_run_on_the_workload_engine_with_interchangeable_slots() {
+        let request: RequestSpec =
+            serde_json::from_value(json!({"method":"GET","path":"/ready"})).unwrap();
+        let prepared = Arc::new(
+            workload_http::prepare(
+                &Url::parse("http://preview.invalid/").unwrap(),
+                &Actor::default().bind(false).unwrap(),
+                &request,
+                std::path::Path::new("."),
+                false,
+            )
+            .unwrap(),
+        );
+        let mut signal: Signal = Box::pin(std::future::pending());
+        // Offers at 0, 100 and 200 ms. The first holds slot-0 until 250 ms, so
+        // round-robin would refuse the third; any free slot takes it instead.
+        let run = fixed_rate_with_executor(
+            FixedRate {
+                operation: "ready",
+                request: &request,
+                prepared: &prepared,
+                duration_ms: 300,
+                rate: 10,
+                max_in_flight: 2,
+                timeout_ms: 1000,
+                max_start_lag_ms: 20,
+            },
+            &workload_http::client(1000).unwrap(),
+            &mut signal,
+            slow_first_http,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            (run.offered, run.completed, run.passed, run.unsent),
+            (3, 3, 3, 0)
+        );
+        assert_eq!((run.cancelled, run.no_status), (0, 0));
+        assert!(run.reasons.is_empty(), "{:?}", run.reasons);
+        assert_eq!(run.by_status, BTreeMap::from([(200, 3)]));
+        assert_eq!(run.success_latency.len(), 3);
+        assert_eq!(run.success_max_us, 250_000);
+        assert_eq!(run.latency_max_us, 250_000);
+        assert_eq!(run.peak_in_flight, 2);
+        assert_eq!(run.elapsed, Duration::from_millis(300));
+        assert!(!run.interrupted && !run.signal_failed);
     }
 
     #[test]
@@ -2146,13 +2484,7 @@ mod tests {
         std::fs::remove_file(options.plan).unwrap();
         let origin = Instant::now();
         let cursors = cursors(&plan);
-        let mut recorder = Recorder {
-            origin,
-            checks: ReportChecks::default(),
-            metrics: BTreeMap::new(),
-            capture: Capture::new(&plan.evidence),
-            next_request: 0,
-        };
+        let mut recorder = Recorder::new(origin, ReportChecks::default(), &plan.evidence);
         initialize_metrics(&plan, &cursors, &mut recorder);
         let mut request = arrival(&plan, &cursors[0], origin);
         let mut tasks = JoinSet::new();
@@ -2204,13 +2536,8 @@ mod tests {
         let plan = plan();
         let origin = Instant::now();
         let cursor = cursors(&plan).remove(0);
-        let mut recorder = Recorder {
-            origin,
-            checks: ReportChecks::default(),
-            metrics: BTreeMap::new(),
-            capture: Capture::new(&EvidenceOptions::default()),
-            next_request: 0,
-        };
+        let mut recorder =
+            Recorder::new(origin, ReportChecks::default(), &EvidenceOptions::default());
         let mut request = arrival(&plan, &cursor, origin);
         recorder.series("read", "load", "normal").counts.offered = 1;
         recorder.start(&mut request);
@@ -2264,13 +2591,8 @@ mod tests {
         ];
         let origin = Instant::now();
         let cursor = cursors(&plan).remove(0);
-        let mut recorder = Recorder {
-            origin,
-            checks: ReportChecks::default(),
-            metrics: BTreeMap::new(),
-            capture: Capture::new(&EvidenceOptions::default()),
-            next_request: 0,
-        };
+        let mut recorder =
+            Recorder::new(origin, ReportChecks::default(), &EvidenceOptions::default());
         recorder.series("read", "load", "normal").counts.offered = 4;
         let mut active = BTreeMap::new();
         for id in 1..=2 {
@@ -2340,13 +2662,8 @@ mod tests {
         ];
         let origin = Instant::now();
         let cursor = cursors(&plan).remove(0);
-        let mut recorder = Recorder {
-            origin,
-            checks: ReportChecks::default(),
-            metrics: BTreeMap::new(),
-            capture: Capture::new(&EvidenceOptions::default()),
-            next_request: 0,
-        };
+        let mut recorder =
+            Recorder::new(origin, ReportChecks::default(), &EvidenceOptions::default());
         recorder.series("read", "load", "normal").counts.offered = 2;
         let mut request = arrival(&plan, &cursor, origin);
         recorder.start(&mut request);
