@@ -194,8 +194,8 @@ pub struct RunOptions {
     #[arg(short = 'c', long, value_parser = clap::value_parser!(u16).range(1..))]
     pub concurrency: Option<u16>,
     /// Start requests at this fixed rate per second (open loop), whatever the
-    /// server's speed; recommended for latency work. Requires --duration-secs;
-    /// rates near 100/s and above may currently lose offers to client scheduling
+    /// server's speed; recommended for latency work. Requires --duration-secs.
+    /// A run that lost offers only to this client's scheduling exits 3
     #[arg(long, requires = "duration_secs", conflicts_with = "requests", value_name = "PER_SEC", value_parser = clap::value_parser!(u32).range(1..=i64::from(crate::rate::MAX_RATE)))]
     pub rate: Option<u32>,
     /// Per-request timeout, including the full response body

@@ -384,9 +384,11 @@ the command reference.
 
 Exit codes: `0` when every request meets its status and enabled contract checks,
 a profile dry run completes, or the wizard is cancelled; `1` for failed checks
-or runner/report errors; `2` for invalid command-line arguments. Generic requests
-check status codes. SleepAPI profiles can additionally assert response contents
-with `--validate-contract`; any contract failure exits `1`.
+or runner/report errors; `2` for invalid command-line arguments; `3` for a
+`--rate` run that is `inconclusive` because only this client's scheduling lost
+offers. Generic requests check status codes. SleepAPI profiles can additionally
+assert response contents with `--validate-contract`; any contract failure exits
+`1`.
 
 ## Saving JSON reports
 
@@ -471,10 +473,10 @@ rusta-pitest get https://api.example.test/health --rate 50 --duration-secs 30
 ```
 
 `--rate PER_SEC` (1 to 2,000) requires `--duration-secs`. The range is what the
-option accepts, not what this client can sustain: at present, rates of roughly
-100 per second and above can lose offers as `scheduler_late` even against a fast
-server. Such a run does not pass, and that is a limit of this client, not a
-result about the target.
+option accepts, not a promise about what this machine can sustain. An offer this
+client could not start on schedule is unsent as `scheduler_late`; a run that lost
+offers only that way prints `Verdict: INCONCLUSIVE` and exits `3`, because that
+is a limit of this client, not a result about the target.
 
 Requests start on a fixed schedule whatever the server's speed, through the same
 open-loop engine as `workload run`. `-c` sets the number of request slots

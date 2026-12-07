@@ -14,9 +14,8 @@ use crate::{
 /// Request slots for --rate. Each slot is one workload actor that holds at
 /// most one request, and arrivals are assigned to the slots in turn.
 pub const MAX_IN_FLIGHT: u16 = 128;
-/// Matches the engine cap the scheduler fix sets (workload::MAX_RATE, 2,000).
-/// The engine on this branch still accepts 10,000 but does not hold high rates.
-pub const MAX_RATE: u32 = 2_000;
+/// The engine's per-group arrival cap.
+pub const MAX_RATE: u32 = workload::MAX_RATE;
 /// Limits the workload engine enforces, checked here so errors name the option.
 const MAX_DURATION_SECS: u32 = 3_600;
 const MAX_OFFERS: u64 = 1_000_000;

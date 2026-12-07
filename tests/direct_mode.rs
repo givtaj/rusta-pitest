@@ -292,9 +292,16 @@ fn assert_passes_unless_unsent(output: &Output, report: &Value, unsent: u64) {
         assert_eq!(output.status.code(), Some(0), "{output:?}");
         assert!(has_line(&text, "Verdict: PASS"), "{text}");
         assert_eq!(report["passed"], true);
+        assert_eq!(report["verdict"], "pass");
+        assert_eq!(report["generator"]["limited"], false);
     } else {
         assert_ne!(output.status.code(), Some(0), "{output:?}");
         assert!(!has_line(&text, "Verdict: PASS"), "{text}");
+        // Losses only to this client's scheduling are inconclusive, exit 3.
+        if report["generator"]["limited"] == true && report["verdict"] == "inconclusive" {
+            assert_eq!(output.status.code(), Some(3), "{output:?}");
+            assert!(has_line(&text, "Verdict: INCONCLUSIVE"), "{text}");
+        }
     }
 }
 
