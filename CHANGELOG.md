@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.0-alpha.11 — First Signal
+
+- Select an actor and operation with `workload run --report-check ACTOR/OPERATION`.
+  Workload JSON reports whether its field checks matched, mismatched, or never
+  reached evaluation. Preview reports zero evaluations. Repeat the flag to
+  include more pairs.
+- The optional verdict uses workload report schema v2. Existing workloads
+  keep their report shape and exit behavior when the flag is omitted. Workload
+  budgets still determine the exit code when it is supplied.
+- Update the locked `serde_json` dependency from 1.0.151 to 1.0.157.
+
+Try the [First Signal preview and loopback check](docs/releases/v0.1.0-alpha.11.md).
+
 ## 0.1.0-alpha.10
 
 - The wizard now requires `y` or `yes` at the final prompt for a custom POST.

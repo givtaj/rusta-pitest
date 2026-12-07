@@ -2,6 +2,7 @@
 """Exercise a release executable against disposable loopback fixtures only."""
 
 import argparse
+from copy import deepcopy
 import json
 import math
 import os
@@ -140,7 +141,8 @@ def main():
                 cookie = self.headers.get("Cookie")
                 with lock:
                     tenant_reads.append((self.command, self.path, cookie))
-                    over_budget = len(tenant_reads) > 8
+                    # Six two-reader runs and one unaffected read in the blocked-prerequisite run.
+                    over_budget = len(tenant_reads) > 13
                 requested = tenant_routes.get(self.path)
                 identity = tenant_identities.get(cookie)
                 if over_budget or requested is None or identity is None:
@@ -862,10 +864,21 @@ components:
                 for marker in tenant_markers:
                     assert marker not in result.stdout + result.stderr, "tenant fixture data leaked"
 
+            reader_a, reader_b = tenant_actors
+            report_checks = ["--report-check", f"{reader_a}/read", "--report-check", f"{reader_b}/read"]
+
+            def check_tenant_verdict(document, overall, states):
+                expected = {"verdict": overall, "checks": [
+                    {"actor": actor, "operation": "read", "verdict": state,
+                     "matched": int(state == "pass"), "mismatched": int(state == "fail")}
+                    for actor, state in zip(tenant_actors, states)
+                ]}
+                assert document["check_verdict"] == expected, document["check_verdict"]
+
             (directory / "tenant-preview.plan.json").write_text(json.dumps(tenant_plan))
             before = len(requests)
             preview_result = run(["workload", "run", "tenant-preview.plan.json", "--base-url", origin,
-                                  "--operation", "read", "--output", "tenant-preview.json"],
+                                  "--operation", "read", *report_checks, "--output", "tenant-preview.json"],
                                  environment={name: None for bindings in tenant_bindings.values()
                                               for name in bindings.values()})
             check_tenant_output(preview_result, "tenant-preview.json")
@@ -875,25 +888,31 @@ components:
             assert preview["executed"] is False and preview["runtime_secrets_loaded"] is False
             assert preview["passed"] is None and preview["planned_requests"] == 2
             assert len(requests) == before, "tenant preview must send no traffic"
+            check_tenant_verdict(preview, "preview", ("preview", "preview"))
 
-            reader_a, reader_b = tenant_actors
-            for name, identities, check_fields, passing in (
-                ("matching", (reader_a, reader_b), True, {reader_a, reader_b}),
-                ("reused", (reader_b, reader_b), True, {reader_b}),
-                ("swapped", (reader_b, reader_a), True, set()),
-                ("schema-only", (reader_b, reader_a), False, {reader_a, reader_b}),
+            for name, identities, passing, selected, budgeted in (
+                ("matching", (reader_a, reader_b), {reader_a, reader_b}, True, False),
+                ("reused", (reader_b, reader_b), {reader_b}, True, False),
+                ("swapped", (reader_b, reader_a), set(), False, False),
+                ("schema-only", (reader_b, reader_a), {reader_a, reader_b}, False, False),
+                ("budgeted-default", (reader_b, reader_b), {reader_b}, False, True),
+                ("budgeted-selected", (reader_b, reader_b), {reader_b}, True, True),
             ):
                 # Keep each actor's fixture values fixed and change only the
                 # credentials for the wrong-identity controls.
                 environment = dict(tenant_environment)
                 for actor, identity in zip(tenant_actors, identities):
                     environment[tenant_bindings[actor]["cookie"]] = tenant_fixtures[identity]["cookie"]
-                if not check_fields:
-                    del tenant_plan["requests"]["read"]["expect_fields"]
+                plan = deepcopy(tenant_plan)
+                if name == "schema-only":
+                    del plan["requests"]["read"]["expect_fields"]
+                if budgeted:
+                    plan["thresholds"] = [{"metric": "error_rate", "maximum": 0.5}]
                 before, before_tenant = len(requests), len(tenant_reads)
                 case_name = f"tenant-{name}"
-                result, document = workload_case(case_name, tenant_plan,
-                    expected=int(len(passing) != 2), environment=environment)
+                result, document = workload_case(case_name, plan,
+                    expected=int(len(passing) != 2 and not budgeted), environment=environment,
+                    extra=report_checks if selected else ())
                 check_tenant_output(result, f"{case_name}.report.json")
                 seen = tenant_reads[before_tenant:]
                 assert len(requests) == before + 2 and len(seen) == 2
@@ -902,6 +921,11 @@ components:
                     for actor, identity in zip(tenant_actors, identities)
                 }, "each actor must send its own path and query with the selected credential"
                 counts = document["counts"]
+                if selected:
+                    states = ["pass" if actor in passing else "fail" for actor in tenant_actors]
+                    check_tenant_verdict(document, "fail" if "fail" in states else "pass", states)
+                else:
+                    assert "check_verdict" not in document
                 assert counts["offered"] == counts["complete_http_responses"] == 2
                 assert counts["passed"] == len(passing) and counts["failed"] == 2 - len(passing)
                 evidence = document["evidence"]
@@ -913,6 +937,25 @@ components:
                     passed = row["actor"] in passing
                     assert row["outcome"] == ("passed" if passed else "failed")
                     assert row["reason"] == ("passed" if passed else "response_field_mismatch")
+
+            # The failed prerequisite prevents reader_b's selected check from reaching HTTP.
+            blocked = deepcopy(tenant_plan)
+            blocked["requests"]["gate"] = {"method": "GET", "path": "/failure", "expect_status": 200}
+            blocked["groups"][reader_b] = {"actors": [reader_b], "max_in_flight": 1,
+                                          "sequence": [{"request": "gate"}, {"request": "read"}]}
+            blocked["thresholds"] = [{"metric": "error_rate", "maximum": 0.5},
+                                     {"metric": "unsent_rate", "maximum": 0.5}]
+            environment = dict(tenant_environment)
+            for actor in tenant_actors:
+                environment[tenant_bindings[actor]["cookie"]] = tenant_fixtures[actor]["cookie"]
+            before = len(requests)
+            result, document = workload_case("tenant-unmeasured", blocked, extra=report_checks,
+                                             environment=environment)
+            check_tenant_output(result, "tenant-unmeasured.report.json")
+            check_tenant_verdict(document, "unmeasured", ("pass", "unmeasured"))
+            assert sorted((method, path) for method, path, _ in requests[before:]) == sorted([
+                ("GET", tenant_targets[reader_a]), ("GET", "/failure")
+            ])
 
             write_key = "rusta-smoke-immutable-idempotency-secret"
             write_body = b"immutable\x00rusta-smoke-body-secret\xff\n"
@@ -975,7 +1018,7 @@ components:
         server.shutdown()
         server.server_close()
         worker.join(timeout=2)
-    print(f"Release smoke passed: {version}; GET, POST, duration, statuses, timeout, JSON accounting, OpenAPI JSON/YAML/URL generation and byte limits, decoded alias budgets, expanded schema preflight, previews, authenticated GET/HEAD, cookie bindings/isolation/denial, reserved path data, partial-EOF cancellation, schema failure, workload actors/phases/denial/accounting, structured query encoding/preflight/redaction, private per-actor tenant fixtures, write opt-in/replay, thresholds/capture loss, redaction and output preservation")
+    print(f"Release smoke passed: {version}; GET, POST, duration, statuses, timeout, JSON accounting, OpenAPI JSON/YAML/URL generation and byte limits, decoded alias budgets, expanded schema preflight, previews, authenticated GET/HEAD, cookie bindings/isolation/denial, reserved path data, partial-EOF cancellation, schema failure, workload actors/phases/denial/accounting, structured query encoding/preflight/redaction, private per-actor tenant fixtures, First Signal verdicts and exit parity, write opt-in/replay, thresholds/capture loss, redaction and output preservation")
 
 
 if __name__ == "__main__":
