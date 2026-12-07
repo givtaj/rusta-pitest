@@ -49,8 +49,8 @@
               <a class="primary" href="#quickstart">Try it locally</a
               ><a
                 class="plain"
-                href="https://github.com/givtaj/rusta-pitest/releases/tag/v0.1.0-alpha.10"
-                >Get alpha.10</a
+                href="https://github.com/givtaj/rusta-pitest/releases/tag/v0.1.0-alpha.11"
+                >Get alpha.11</a
               >
             </div>
           </section>
@@ -133,19 +133,20 @@
         aria-labelledby="start-heading"
       >
         <div class="guide-head">
-          <p class="category">Quickstart</p>
-          <h2 id="start-heading">Try one HTTP check.</h2>
+          <p class="category">First Signal quickstart</p>
+          <h2 id="start-heading">Preview a tenant check.</h2>
           <p>
-            Download alpha.10 for
-            <a href="https://github.com/givtaj/rusta-pitest/releases/download/v0.1.0-alpha.10/rusta-pitest-v0.1.0-alpha.10-aarch64-apple-darwin.tar.gz">macOS on Apple Silicon</a>
-            or <a href="https://github.com/givtaj/rusta-pitest/releases/download/v0.1.0-alpha.10/rusta-pitest-v0.1.0-alpha.10-x86_64-unknown-linux-gnu.tar.gz">Linux x86_64</a>.
-            Verify the archive against <a href="https://github.com/givtaj/rusta-pitest/releases/download/v0.1.0-alpha.10/SHA256SUMS">SHA256SUMS</a>,
-            extract it, and run the demo from its folder. It starts a temporary server
-            on your computer and sends one <code>GET /health</code>.
+            Download alpha.11 for
+            <a href="https://github.com/givtaj/rusta-pitest/releases/download/v0.1.0-alpha.11/rusta-pitest-v0.1.0-alpha.11-aarch64-apple-darwin.tar.gz">macOS on Apple Silicon</a>
+            or <a href="https://github.com/givtaj/rusta-pitest/releases/download/v0.1.0-alpha.11/rusta-pitest-v0.1.0-alpha.11-x86_64-unknown-linux-gnu.tar.gz">Linux x86_64</a>.
+            Verify the archive against <a href="https://github.com/givtaj/rusta-pitest/releases/download/v0.1.0-alpha.11/SHA256SUMS">SHA256SUMS</a>,
+            extract it, and run the command from its folder. The optional
+            <code>--report-check</code> flag selects the reader’s check in the bundled
+            plan. Preview sends zero requests and reads no fixture credentials.
           </p>
           <a
             class="doclink"
-            href="https://github.com/givtaj/rusta-pitest/blob/88105d1b326895d8ad8f167ca7cdac0b0698c50d/README.md#install-the-alpha"
+            href="https://github.com/givtaj/rusta-pitest/blob/6cc334f4d6fb64d65df62fb7f41f8dbe24a4d77a/README.md#install-the-alpha"
             >Installation and checksum instructions</a
           >
         </div>
@@ -158,13 +159,24 @@
           </div>
           <pre
             class="command"
-          ><code id="command">./rusta-pitest demo</code></pre>
+          ><code id="command">./rusta-pitest workload run examples/actor-fixtures.json --report-check reader/read</code></pre>
           <p class="readout">
-            <strong>PASS — GET /health returned 200 (expected 200)</strong>
-            <span>·</span> exit 0
+            <strong><code>check_verdict.verdict: preview</code></strong>
+            <span>·</span> 0 matches <span>·</span> 0 mismatches
           </p>
           <details>
-            <summary>Try a failing check</summary>
+            <summary>Read the First Signal verdict</summary>
+            <p>The plan schedules one read. In preview, the selected
+              <code>reader/read</code> check has measured no response.
+              Without <code>--report-check</code>, the report omits <code>check_verdict</code>.
+              <a href="https://github.com/givtaj/rusta-pitest/blob/6cc334f4d6fb64d65df62fb7f41f8dbe24a4d77a/docs/releases/v0.1.0-alpha.11.md#try-it-on-loopback">Run the check on loopback</a>
+              to compare a matching and a mismatched tenant set.</p>
+          </details>
+          <details>
+            <summary>Try a passing and a failing HTTP check</summary>
+            <pre><code>./rusta-pitest demo</code></pre>
+            <p>PASS — GET /health returned 200 (expected 200). The command starts a
+              temporary loopback server, sends one request, and exits with code 0.</p>
             <pre><code>./rusta-pitest demo --expect-status 204</code></pre>
             <p>FAIL — GET /health returned 200 (expected 204). The command exits
               with code 1. Add <code>--output FILE</code> to save either result.</p>
@@ -177,12 +189,12 @@
               The report shows <code>executed: false</code> and <code>passed: null</code>.</p>
           </details>
           <details>
-            <summary>Run from a source checkout</summary>
+            <summary>Preview First Signal from source</summary>
             <p>
-              Run the same demo from the <a href="https://github.com/givtaj/rusta-pitest/tree/88105d1b326895d8ad8f167ca7cdac0b0698c50d">alpha.10 source checkout</a>
+              Run the same preview from the <a href="https://github.com/givtaj/rusta-pitest/tree/6cc334f4d6fb64d65df62fb7f41f8dbe24a4d77a">alpha.11 source checkout</a>
               with a stable Rust toolchain.
             </p>
-            <pre><code>cargo run --locked -- demo</code></pre>
+            <pre><code>cargo run --locked -- workload run examples/actor-fixtures.json --report-check reader/read</code></pre>
           </details>
         </div>
       </section>
@@ -192,7 +204,7 @@
           <ul class="resource-list">
             <li>
               <a
-                href="https://github.com/givtaj/rusta-pitest/blob/88105d1b326895d8ad8f167ca7cdac0b0698c50d/README.md#check-your-own-api"
+                href="https://github.com/givtaj/rusta-pitest/blob/6cc334f4d6fb64d65df62fb7f41f8dbe24a4d77a/README.md#check-your-own-api"
                 >Check your own API</a
               >
               <p>Check a GET response or use the wizard for a custom POST.
@@ -201,7 +213,7 @@
             </li>
             <li>
               <a
-                href="https://github.com/givtaj/rusta-pitest/blob/88105d1b326895d8ad8f167ca7cdac0b0698c50d/docs/workloads.md#private-actor-fixtures"
+                href="https://github.com/givtaj/rusta-pitest/blob/6cc334f4d6fb64d65df62fb7f41f8dbe24a4d77a/docs/workloads.md#private-actor-fixtures"
                 >Reproduce the tenant check</a
               >
               <p>
@@ -211,7 +223,7 @@
             </li>
             <li>
               <a
-                href="https://github.com/givtaj/rusta-pitest/blob/88105d1b326895d8ad8f167ca7cdac0b0698c50d/docs/json-reports.md"
+                href="https://github.com/givtaj/rusta-pitest/blob/6cc334f4d6fb64d65df62fb7f41f8dbe24a4d77a/docs/json-reports.md"
                 >Read a JSON report</a
               >
               <p>
@@ -227,10 +239,10 @@
       <div class="wrap">
         <span class="foot-brand">rusta-pitest</span><span>Apache 2.0</span
         ><a
-          href="https://github.com/givtaj/rusta-pitest/blob/88105d1b326895d8ad8f167ca7cdac0b0698c50d/CONTRIBUTING.md"
+          href="https://github.com/givtaj/rusta-pitest/blob/6cc334f4d6fb64d65df62fb7f41f8dbe24a4d77a/CONTRIBUTING.md"
           >Contribute</a
         ><a
-          href="https://github.com/givtaj/rusta-pitest/releases/tag/v0.1.0-alpha.10"
+          href="https://github.com/givtaj/rusta-pitest/releases/tag/v0.1.0-alpha.11"
           >Release notes</a
         >
       </div>

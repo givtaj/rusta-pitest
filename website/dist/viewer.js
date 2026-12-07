@@ -72,7 +72,7 @@ copyButton.addEventListener("click", async () => {
   try {
     await navigator.clipboard.writeText(command.textContent);
     copyButton.textContent = "Copied";
-    copyStatus.textContent = "Demo command copied.";
+    copyStatus.textContent = "Preview command copied.";
   } catch {
     const range = document.createRange();
     range.selectNodeContents(command);
