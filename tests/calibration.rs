@@ -354,8 +354,49 @@ fn workload(server: &Server, rate: u32, duration_ms: u64, actors: usize) -> Valu
         ])
         .output()
         .unwrap();
-    serde_json::from_slice(&output.stdout)
-        .unwrap_or_else(|_| panic!("workload JSON report\n{}", describe(&output)))
+    let report: Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|_| panic!("workload JSON report\n{}", describe(&output)));
+    assert_verdict_is_consistent(&report, &output);
+    report
+}
+
+/// Every executed report must agree with itself and with the exit status
+/// (docs/workloads.md, "Generator limits and inconclusive runs"): `pass` exits
+/// 0, `fail` 1 and `inconclusive` 3; `passed` is true exactly for `pass`; and
+/// `generator` counts the offers unsent as `scheduler_late`.
+fn assert_verdict_is_consistent(report: &Value, output: &Output) {
+    let verdict = report["verdict"]
+        .as_str()
+        .unwrap_or_else(|| panic!("report has no verdict: {report}"));
+    let exit = match verdict {
+        "pass" => 0,
+        "fail" => 1,
+        "inconclusive" => 3,
+        other => panic!("executed run has verdict {other:?}: {report}"),
+    };
+    assert_eq!(output.status.code(), Some(exit), "{}", describe(output));
+    assert_eq!(report["passed"], verdict == "pass", "{report}");
+    let late = report["counts"]["reasons"]["scheduler_late"]
+        .as_u64()
+        .unwrap_or(0);
+    let generator = &report["generator"];
+    assert_eq!(
+        count(generator, "scheduler_late_unsent"),
+        late,
+        "{generator}"
+    );
+    assert_eq!(generator["limited"], late > 0, "{generator}");
+}
+
+/// The open-loop runs at 100 offers/s have nothing to lose and a target that
+/// answers every request, so they must pass outright, with no generator loss.
+fn assert_passes(report: &Value) {
+    assert_eq!(report["verdict"], "pass", "{report}");
+    assert_eq!(
+        report["generator"]["limited"], false,
+        "{}",
+        report["generator"]
+    );
 }
 
 /// Runs the binary with `args` and `--output FILE` in a private directory and
@@ -399,7 +440,8 @@ fn direct(server: &Server, duration_secs: u32, concurrency: u16) -> Value {
 }
 
 /// One fixed-rate direct run: `get URL --rate R --duration-secs D -c SLOTS`.
-/// Returns the saved workload report.
+/// Returns the saved workload report, whose verdict must agree with the exit
+/// status (see `assert_verdict_is_consistent`).
 fn rate(server: &Server, per_sec: u32, duration_secs: u32, slots: u16) -> Value {
     let (report, output) = saved_report(&[
         "get".into(),
@@ -416,6 +458,7 @@ fn rate(server: &Server, per_sec: u32, duration_secs: u32, slots: u16) -> Value 
         "saved --rate report has no metrics.latency: {report}\n{}",
         describe(&output)
     );
+    assert_verdict_is_consistent(&report, &output);
     report
 }
 
@@ -487,6 +530,11 @@ fn open_loop_starts_999_per_mille_of_offers_at_1000_rps() {
         "server saw {} requests for {started} started offers: {counts}",
         server.served()
     );
+    // The target answers instantly, so the run is never the target's failure:
+    // it passes, or it is inconclusive if the generator lost an offer or two.
+    let limited = report["generator"]["limited"] == true;
+    let expected = if limited { "inconclusive" } else { "pass" };
+    assert_eq!(report["verdict"], expected, "{counts}");
     let lag = &report["metrics"]["start_lag"];
     let lag_p95 = ms(&lag["p95_ms"], "start_lag p95_ms");
     let lag_p99 = ms(&lag["p99_ms"], "start_lag p99_ms");
@@ -514,6 +562,7 @@ fn open_loop_starts_every_offer_at_100_rps() {
     assert_eq!(counts["offered"], 300, "{counts}");
     assert_eq!(counts["started"], 300, "{counts}");
     assert_eq!(counts["passed"], 300, "{counts}");
+    assert_passes(&report);
 }
 
 // ---------------------------------------------------------------------------
@@ -596,6 +645,7 @@ fn open_loop_measures_a_fixed_20ms_delay_as_20ms() {
     let report = workload(&server, 100, 3000, 128);
     let passed = count(&report["counts"], "passed");
     assert_eq!(passed, 300, "{}", report["counts"]);
+    assert_passes(&report);
     let latency = &report["metrics"]["latency"];
     assert_eq!(count(latency, "samples"), passed, "{latency}");
     assert_measures_delay(
@@ -654,6 +704,9 @@ fn open_loop_reports_a_one_second_stall_in_max_and_p99() {
     let counts = &report["counts"];
     assert_eq!(counts["offered"], 500, "{counts}");
     assert_eq!(counts["started"], 500, "{counts}");
+    // A 1 s stall is well inside the 5 s request timeout, so a slow answer is
+    // still an answer: the run passes, and the stall shows in the latency.
+    assert_passes(&report);
     for metric in ["latency", "scheduled_to_terminal"] {
         let hist = &report["metrics"][metric];
         let max = ms(&hist["max_ms"], "max_ms");
@@ -711,7 +764,7 @@ const _: () =
 /// run keeps offering on schedule, so about 20% of its requests wait in the
 /// stall, and its p99 must show it: with a uniform 0-1 s wait for those, the
 /// true p99 is about 950 ms, and the test requires 500 ms. It judges the
-/// latency fields only, not the exit status.
+/// latency fields and does not require a particular verdict.
 #[test]
 fn rate_mode_p99_shows_a_server_frozen_20_percent_of_the_run() {
     let _guard = exclusive();
