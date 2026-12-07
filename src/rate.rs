@@ -380,7 +380,8 @@ pub fn print(report: &Value, out: &mut impl Write) -> io::Result<()> {
     let rate = |key: &str| rates[key].as_f64().unwrap_or(0.0);
     let interrupted = report["interrupted"] == true;
     // The engine's elapsed time includes the drain, so the interruption is
-    // timed by the offers that fell due before it.
+    // timed by the offers that fell due before it. That count-based time can be
+    // up to one offer interval late, so the printed time is capped at elapsed.
     let elapsed = report["elapsed_secs"].as_f64().unwrap_or(0.0);
     let cancelled = reason("run_cancelled");
     let requested = direct["rate_per_sec"].as_f64().unwrap_or(0.0);
@@ -389,6 +390,7 @@ pub fn print(report: &Value, out: &mut impl Write) -> io::Result<()> {
     } else {
         0.0
     };
+    let interrupted_secs = offering_secs.min(elapsed);
 
     writeln!(out, "Mode: HTTP/1.1, fixed rate, open loop")?;
     writeln!(
@@ -410,15 +412,16 @@ pub fn print(report: &Value, out: &mut impl Write) -> io::Result<()> {
     if interrupted && cancelled > 0 {
         writeln!(
             out,
-            "Interrupted about {offering_secs:.1} s into the {} s window: {cancelled} offers were \
-             cancelled before they were due. The run ended after {elapsed:.1} s, including the drain.",
+            "Interrupted about {interrupted_secs:.1} s into the {} s window: {cancelled} offers \
+             were cancelled before they were due. The run ended after {elapsed:.1} s, including \
+             any drain.",
             direct["duration_secs"]
         )?;
     } else if interrupted {
         writeln!(
             out,
-            "Interrupted after the last offer, while in-flight requests were finishing. The run \
-             ended after {elapsed:.1} s, including the drain."
+            "Interrupted after the last offer was made. The run ended after {elapsed:.1} s, \
+             including any drain."
         )?;
     }
     writeln!(
@@ -707,19 +710,19 @@ mod tests {
 
     #[test]
     fn an_interrupted_run_says_so() {
-        let direct = |duration_secs: u32| {
+        let direct = |rate_per_sec: u32, duration_secs: u32| {
             json!({"method": "GET", "url": "http://127.0.0.1:1/x", "query_redacted": false,
-                "rate_per_sec": 5, "duration_secs": duration_secs, "max_in_flight": 128})
+                "rate_per_sec": rate_per_sec, "duration_secs": duration_secs, "max_in_flight": 128})
         };
         let text = printed(&report(
             json!({"offered": 150, "started": 11, "completed": 11, "passed": 11, "failed": 0,
                 "cancelled": 0, "unsent": 139, "reasons": {"passed": 11, "run_cancelled": 139}}),
-            json!({"interrupted": true, "elapsed_secs": 2.4, "direct": direct(30),
+            json!({"interrupted": true, "elapsed_secs": 2.4, "direct": direct(5, 30),
                 "rates": {"offered_per_sec": 5.0, "started_per_sec": 0.37, "completed_per_sec": 4.58}}),
         ));
         for line in [
             "Interrupted about 2.2 s into the 30 s window: 139 offers were cancelled before they \
-             were due. The run ended after 2.4 s, including the drain.",
+             were due. The run ended after 2.4 s, including any drain.",
             "Start rate while running: 5.00 /s (requested 5 /s)",
         ] {
             assert!(
@@ -741,11 +744,11 @@ mod tests {
         let text = printed(&report(
             json!({"offered": 15, "started": 5, "completed": 5, "passed": 5, "failed": 0,
                 "cancelled": 0, "unsent": 10, "reasons": {"passed": 5, "run_cancelled": 10}}),
-            json!({"interrupted": true, "elapsed_secs": 3.3, "direct": direct(3)}),
+            json!({"interrupted": true, "elapsed_secs": 3.3, "direct": direct(5, 3)}),
         ));
         for line in [
             "Interrupted about 1.0 s into the 3 s window: 10 offers were cancelled before they \
-             were due. The run ended after 3.3 s, including the drain.",
+             were due. The run ended after 3.3 s, including any drain.",
             "Start rate while running: 5.00 /s (requested 5 /s)",
         ] {
             assert!(
@@ -758,18 +761,37 @@ mod tests {
         let text = printed(&report(
             json!({"offered": 15, "started": 15, "completed": 15, "passed": 15, "failed": 0,
                 "cancelled": 0, "unsent": 0, "reasons": {"passed": 15}}),
-            json!({"interrupted": true, "elapsed_secs": 4.0, "direct": direct(3)}),
+            json!({"interrupted": true, "elapsed_secs": 4.0, "direct": direct(5, 3)}),
         ));
-        assert!(
-            text.lines()
-                .any(|line| line.starts_with("Interrupted after the last offer")),
-            "{text}"
-        );
-        assert!(
-            text.contains("Start rate while running: 5.00 /s (requested 5 /s)"),
-            "{text}"
-        );
+        for line in [
+            "Interrupted after the last offer was made. The run ended after 4.0 s, including any \
+             drain.",
+            "Start rate while running: 5.00 /s (requested 5 /s)",
+        ] {
+            assert!(
+                text.lines().any(|candidate| candidate == line),
+                "{line:?} in {text}"
+            );
+        }
         assert!(text.ends_with("Verdict: FAIL (interrupted)\n"), "{text}");
+
+        // At low rates the offer count runs ahead of the clock; the printed
+        // interruption never comes after the end of the run.
+        let text = printed(&report(
+            json!({"offered": 3, "started": 1, "completed": 1, "passed": 1, "failed": 0,
+                "cancelled": 0, "unsent": 2, "reasons": {"passed": 1, "run_cancelled": 2}}),
+            json!({"interrupted": true, "elapsed_secs": 0.3, "direct": direct(1, 3)}),
+        ));
+        for line in [
+            "Interrupted about 0.3 s into the 3 s window: 2 offers were cancelled before they \
+             were due. The run ended after 0.3 s, including any drain.",
+            "Start rate while running: 1.00 /s (requested 1 /s)",
+        ] {
+            assert!(
+                text.lines().any(|candidate| candidate == line),
+                "{line:?} in {text}"
+            );
+        }
     }
 
     #[test]
