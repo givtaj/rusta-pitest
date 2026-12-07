@@ -40,6 +40,18 @@ additionally audit the lockfile with `cargo-audit` 0.22.2 and
 `cargo audit --deny warnings` and verify extracted artifacts on each supported
 target. See the [release policy](docs/release-policy.md).
 
+`tests/calibration.rs` checks reported numbers against loopback fixture servers
+in real time (offer accuracy, a fixed 20 ms delay, a 1 s stall), so it takes
+about 12 s. Tests marked `#[ignore = "KNOWN GAP: ..."]` describe accuracy the
+runner does not have yet and fail today. Run them with:
+
+```sh
+cargo test --locked --release --test calibration -- --include-ignored --test-threads 1
+```
+
+A change that fixes one of those gaps should remove its `ignore` in the same pull
+request.
+
 ## Pull requests and bug reports
 
 Open a pull request against `main` describing the problem, resulting behavior,
