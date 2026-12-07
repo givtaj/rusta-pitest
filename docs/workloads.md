@@ -107,7 +107,8 @@ setup request. Both phases count toward the measurement. The denial operation
 passes when it receives the expected HTTP 401. A failed measurement exits
 nonzero and records its verdict. A preflight error exits before sending traffic.
 A successful preview exits zero, and an execution exits zero when the measured
-run passes and any requested report is saved.
+run passes and any requested report is saved. An execution exits `3` when its
+verdict is `inconclusive`; see [Generator limits](#generator-limits-and-inconclusive-runs).
 
 Press Ctrl-C in the fixture terminal when finished. The fixture also accepts the
 synthetic writes used later in this guide. It acknowledges each write independently.
@@ -432,6 +433,35 @@ remain strict; all overlapping thresholds must pass. Latency-only thresholds
 do not allow failures. At least one attempt must start, and cancellation or
 interruption cannot be allowed by a rate threshold.
 
+### Generator limits and inconclusive runs
+
+An offer the runner could not start within its schedule is unsent with the
+reason `scheduler_late`. That loss describes the load generator on this
+machine, not the target. Executed workload and capacity reports carry a
+top-level `verdict` beside `passed`:
+
+| `verdict` | `passed` | Exit code | Meaning |
+| --- | --- | --- | --- |
+| `pass` | `true` | `0` | The run met every rule above. |
+| `fail` | `false` | `1` | The target failed, or the run failed for a reason other than generator losses. |
+| `inconclusive` | `false` | `3` | Only `scheduler_late` losses kept the run from passing. The target was not judged. |
+| `preview` | `null` | `0` | Nothing was sent. |
+
+A workload run is `inconclusive` when it lost offers to `scheduler_late` and
+it would pass if those offers had never been planned. Every offer that was sent
+must still meet the strict default and every threshold. A threshold that lacks
+samples only because offers were lost does not fail the target. Any target
+failure, such as a failed attempt, an unsent `capacity` offer, or an exceeded
+latency maximum, makes the run `fail` even when the generator also lost
+offers. Interrupted, cancelled, and setup-failed runs still `fail`.
+
+Workload reports also include `generator.limited` and
+`generator.scheduler_late_unsent`. A run that passes because an `unsent_rate`
+threshold allowed the losses keeps `verdict: pass` and still reports them
+there. An inconclusive result usually means the requested rate is above what
+this machine can schedule. Lower the rate, raise `max_start_lag_ms`, or run
+from a less loaded machine, then repeat.
+
 The `run_id` identifies a report. `wall_anchor_unix_ms` associates measured
 offset zero with wall time for external correlation; durations and evidence
 offsets use the monotonic clock and do not depend on wall-clock adjustments.
@@ -542,8 +572,10 @@ both sequences, their pass criteria, and the measured peak. Warmup failures
 are diagnostic. The same HTTP client is reused across all trials.
 
 Each sustained trial offers a fixed request rate over its arrival window.
-Late offers and offers without a client slot count as unsent. Check those
-reasons when the generator hits a limit during a trial. A burst
+Late offers and offers without a client slot count as unsent. A late offer
+(`scheduler_late`) is a generator limit. An offer without a client slot
+(`capacity`) means earlier requests had not finished, so it counts against
+the target. A burst
 releases its client tasks from a shared start gate and sends one request
 per task. Actual starts can differ by scheduler and network timing. Each
 trial drains before the next one starts. Ctrl-C stops further admission
@@ -552,16 +584,34 @@ interrupted report when `--output` is set.
 
 A trial passes when every offer completes successfully and, if set,
 successful-request p95 latency is at or below `max_success_p95_ms`. Each
-sequence stops its search at the first failed trial or its configured
-ceiling, then runs two confirmations at its last passing search level, if
+trial reports a `verdict`. A trial is `inconclusive` when its only losses
+were `scheduler_late` offers and every request it sent passed, including
+the latency gate when anything was sent. Otherwise a trial that did not
+pass is `fail`.
+
+Each sequence stops its search at the first failed trial or its configured
+ceiling. An inconclusive trial never stops the search: its level is added to
+`generator_limited_levels` and the search moves to the next level. The
+sequence then runs two confirmations at its last passing search level, if
 one exists. A failed confirmation leaves that sequence without a repeatedly
-passing level. The sustained and burst sequences search independently.
-Execution exits zero when both sequences establish a repeatedly passing
-level and the report is saved successfully if requested.
+passing level. An inconclusive confirmation also leaves it unconfirmed, and
+adds the level to `generator_limited_levels`. The sustained and burst
+sequences search independently.
+
+Each sequence reports a `verdict`. It is `pass` when a level repeats. It is
+`fail` when a confirmation failed, when a search trial failed before any
+level passed, or when the run was interrupted. Otherwise, when generator
+losses left it unconfirmed, it is `inconclusive`. The report's top-level
+`verdict` is `fail` if either sequence failed, `inconclusive` if either is
+inconclusive, and `pass` otherwise. Execution exits zero when both sequences
+establish a repeatedly passing level and the report is saved successfully if
+requested. It exits `3` when the top-level verdict is `inconclusive`, and `1`
+for any other failure.
 
 The JSON report uses `kind: workload_capacity` and `schema_version: 1`.
 For each sequence, `configured_ceiling` is its largest configured level.
-`first_failure` is null when no search trial failed.
+`first_failure` is null when no search trial failed. Inconclusive trials
+never set it; they appear in `generator_limited_levels` instead.
 `highest_repeatedly_passing_level` requires both confirmations to pass and
 is null when the first level fails or any confirmation fails.
 Ordered trials report the ceiling and level, attempt type, the measured

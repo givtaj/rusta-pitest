@@ -17,7 +17,7 @@ use tokio::{sync::Semaphore, task::JoinSet, time::Instant};
 
 use crate::{
     cli::CapacityOptions,
-    workload::{hist_json, load_plan_json, offers, runner_metadata, safe_id},
+    workload::{GENERATOR_LATE, hist_json, load_plan_json, offers, runner_metadata, safe_id},
     workload_http::{self, Actor, Outcome, PreparedRequest, RequestSpec},
 };
 
@@ -126,6 +126,15 @@ fn valid_levels(levels: &[u32], limit: u32) -> bool {
         && levels[0] > 0
         && levels[levels.len() - 1] <= limit
         && levels.windows(2).all(|pair| pair[0] < pair[1])
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Verdict {
+    Pass,
+    Fail,
+    /// The generator lost offers to its own schedule, so the target was not judged.
+    Inconclusive,
 }
 
 #[derive(Clone, Copy)]
@@ -247,11 +256,34 @@ impl Trial {
             && self.latency_gate_passed.unwrap_or(true)
     }
 
+    fn generator_late(&self) -> u64 {
+        self.reasons.get(GENERATOR_LATE).copied().unwrap_or(0)
+    }
+
+    /// Pass, fail, or inconclusive when the only losses were offers the
+    /// generator could not start on time. Every offer that was sent must have
+    /// passed, and the latency gate counts only when something was sent.
+    fn verdict(&self) -> Verdict {
+        let late = self.generator_late();
+        if self.passed() {
+            Verdict::Pass
+        } else if !self.interrupted
+            && late > 0
+            && self.unsent == late
+            && self.successful == self.started
+            && (self.started == 0 || self.latency_gate_passed.unwrap_or(true))
+        {
+            Verdict::Inconclusive
+        } else {
+            Verdict::Fail
+        }
+    }
+
     fn json(&self, phase: &'static str, confirmation: Option<u32>, ceiling: u32) -> Value {
         json!({
             "level": self.level, "configured_ceiling": ceiling, "attempt": phase,
             "confirmation": confirmation, "measured": phase != "warmup",
-            "passed": self.passed(), "interrupted": self.interrupted,
+            "passed": self.passed(), "verdict": self.verdict(), "interrupted": self.interrupted,
             "success_p95_gate_passed": self.latency_gate_passed,
             "elapsed_secs": self.elapsed.as_secs_f64(), "peak_client_in_flight": self.peak,
             "counts": {
@@ -425,6 +457,8 @@ impl Runner<'_> {
             first_failure: None,
             last_pass: None,
             repeated: None,
+            inconclusive: Vec::new(),
+            confirmation_failed: false,
             peak: 0,
             trials: Vec::new(),
         };
@@ -437,11 +471,15 @@ impl Runner<'_> {
             if trial.interrupted {
                 break;
             }
-            if !trial.passed() {
-                sweep.first_failure = Some(level);
-                break;
+            match trial.verdict() {
+                Verdict::Pass => sweep.last_pass = Some(level),
+                // The generator, not the target, missed this level. Keep searching.
+                Verdict::Inconclusive => sweep.inconclusive.push(level),
+                Verdict::Fail => {
+                    sweep.first_failure = Some(level);
+                    break;
+                }
             }
-            sweep.last_pass = Some(level);
         }
         if let Some(level) = sweep.last_pass {
             let mut confirmed = true;
@@ -451,7 +489,19 @@ impl Runner<'_> {
                     break;
                 }
                 let trial = self.trial(schedule, level, true).await?;
-                confirmed &= trial.passed();
+                match trial.verdict() {
+                    Verdict::Pass => {}
+                    Verdict::Inconclusive => {
+                        confirmed = false;
+                        if !sweep.inconclusive.contains(&level) {
+                            sweep.inconclusive.push(level);
+                        }
+                    }
+                    Verdict::Fail => {
+                        confirmed = false;
+                        sweep.confirmation_failed = !trial.interrupted;
+                    }
+                }
                 sweep.record(&trial, "confirmation", Some(number));
             }
             sweep.repeated = confirmed.then_some(level);
@@ -465,6 +515,9 @@ struct Sweep {
     first_failure: Option<u32>,
     last_pass: Option<u32>,
     repeated: Option<u32>,
+    /// Levels where a trial lost offers only to the generator's own schedule.
+    inconclusive: Vec<u32>,
+    confirmation_failed: bool,
     peak: usize,
     trials: Vec<Value>,
 }
@@ -475,8 +528,25 @@ impl Sweep {
         self.trials.push(trial.json(phase, number, self.ceiling));
     }
 
-    fn json(&self) -> Value {
+    /// Pass once a level repeats. A target failure with no repeated level fails.
+    /// Otherwise generator losses leave the sweep inconclusive.
+    fn verdict(&self, interrupted: bool) -> Verdict {
+        if self.repeated.is_some() {
+            Verdict::Pass
+        } else if interrupted
+            || self.confirmation_failed
+            || (self.first_failure.is_some() && self.last_pass.is_none())
+            || self.inconclusive.is_empty()
+        {
+            Verdict::Fail
+        } else {
+            Verdict::Inconclusive
+        }
+    }
+
+    fn json(&self, interrupted: bool) -> Value {
         json!({
+            "verdict": self.verdict(interrupted), "generator_limited_levels": self.inconclusive,
             "configured_ceiling": self.ceiling, "first_failure": self.first_failure,
             "last_passing_search_level": self.last_pass,
             "highest_repeatedly_passing_level": self.repeated,
@@ -512,7 +582,7 @@ pub async fn run(options: CapacityOptions) -> Result<Value, String> {
     let mut report = json!({
         "schema_version": 1, "kind": "workload_capacity", "capacity_version": 1,
         "runner": runner_metadata(), "mode": if options.execute { "execute" } else { "preview" },
-        "executed": options.execute, "passed": null, "ready": ready, "operation": plan.operation,
+        "executed": options.execute, "passed": null, "verdict": "preview", "ready": ready, "operation": plan.operation,
         "measurement": {
             "warmup": {"duration_ms": plan.warmup.duration_ms, "rate_per_sec": plan.warmup.rate_per_sec, "measured": false},
             "sustained": {"duration_ms": plan.sustained.duration_ms, "rates_per_sec": plan.sustained.rates_per_sec},
@@ -554,11 +624,115 @@ pub async fn run(options: CapacityOptions) -> Result<Value, String> {
         .await?;
     let bursts = runner.sweep(Schedule::Burst, &plan.bursts.sizes).await?;
     report["warmup"] = warmup.json("warmup", None, plan.warmup.rate_per_sec);
-    report["sustained"] = sustained.json();
-    report["bursts"] = bursts.json();
+    report["sustained"] = sustained.json(runner.interrupted);
+    report["bursts"] = bursts.json(runner.interrupted);
     report["interrupted"] = json!(runner.interrupted);
     report["peak_client_in_flight"] = json!(sustained.peak.max(bursts.peak));
     report["passed"] =
         json!(!runner.interrupted && sustained.repeated.is_some() && bursts.repeated.is_some());
+    report["verdict"] = json!(overall_verdict(
+        sustained.verdict(runner.interrupted),
+        bursts.verdict(runner.interrupted),
+    ));
     Ok(report)
+}
+
+fn overall_verdict(sustained: Verdict, bursts: Verdict) -> Verdict {
+    if sustained == Verdict::Fail || bursts == Verdict::Fail {
+        Verdict::Fail
+    } else if sustained == Verdict::Inconclusive || bursts == Verdict::Inconclusive {
+        Verdict::Inconclusive
+    } else {
+        Verdict::Pass
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn trial(offered: u64, passed: u64, late: u64, failed: u64) -> Trial {
+        let mut trial = Trial::new(10, offered);
+        trial.started = passed + failed;
+        trial.successful = passed;
+        trial.unsent(late, GENERATOR_LATE);
+        trial
+    }
+
+    fn sweep(first_failure: Option<u32>, last_pass: Option<u32>, inconclusive: &[u32]) -> Sweep {
+        Sweep {
+            ceiling: 4,
+            first_failure,
+            last_pass,
+            repeated: None,
+            inconclusive: inconclusive.to_vec(),
+            confirmation_failed: false,
+            peak: 0,
+            trials: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn generator_losses_make_a_trial_inconclusive_not_failed() {
+        assert_eq!(trial(10, 10, 0, 0).verdict(), Verdict::Pass);
+        assert_eq!(trial(10, 9, 1, 0).verdict(), Verdict::Inconclusive);
+        // Nothing was sent, so the empty latency gate is not target evidence.
+        let mut all_late = trial(10, 0, 10, 0);
+        all_late.latency_gate_passed = Some(false);
+        assert_eq!(all_late.verdict(), Verdict::Inconclusive);
+        // A target failure wins over generator losses.
+        assert_eq!(trial(10, 8, 1, 1).verdict(), Verdict::Fail);
+        let mut slow = trial(10, 9, 1, 0);
+        slow.latency_gate_passed = Some(false);
+        assert_eq!(slow.verdict(), Verdict::Fail);
+        // Client in-flight saturation follows target latency, so it still fails.
+        let mut saturated = trial(10, 8, 1, 0);
+        saturated.unsent(1, "capacity");
+        assert_eq!(saturated.verdict(), Verdict::Fail);
+        let mut interrupted = trial(10, 9, 1, 0);
+        interrupted.interrupted = true;
+        assert_eq!(interrupted.verdict(), Verdict::Fail);
+        assert_eq!(
+            trial(10, 9, 1, 0).json("search", None, 10)["verdict"],
+            "inconclusive"
+        );
+    }
+
+    #[test]
+    fn sweeps_report_generator_limits_separately_from_target_limits() {
+        let mut passed = sweep(None, Some(3), &[2]);
+        passed.repeated = Some(3);
+        assert_eq!(passed.verdict(false), Verdict::Pass);
+        assert_eq!(passed.verdict(true), Verdict::Pass);
+        // Only generator losses: the target was never judged.
+        assert_eq!(
+            sweep(None, None, &[1, 2, 3, 4]).verdict(false),
+            Verdict::Inconclusive
+        );
+        // A passing level that the generator could not confirm.
+        assert_eq!(
+            sweep(Some(4), Some(3), &[3]).verdict(false),
+            Verdict::Inconclusive
+        );
+        // A target failure with nothing passing is the target's limit.
+        assert_eq!(sweep(Some(2), None, &[1]).verdict(false), Verdict::Fail);
+        assert_eq!(sweep(Some(1), None, &[]).verdict(false), Verdict::Fail);
+        let mut refuted = sweep(Some(4), Some(3), &[3]);
+        refuted.confirmation_failed = true;
+        assert_eq!(refuted.verdict(false), Verdict::Fail);
+        assert_eq!(sweep(None, None, &[1]).verdict(true), Verdict::Fail);
+        let json = sweep(None, None, &[1, 2]).json(false);
+        assert_eq!(json["verdict"], "inconclusive");
+        assert_eq!(json["generator_limited_levels"], json!([1, 2]));
+        assert_eq!(json["first_failure"], Value::Null);
+    }
+
+    #[test]
+    fn any_target_failure_fails_the_capacity_run() {
+        use Verdict::*;
+        assert_eq!(overall_verdict(Pass, Pass), Pass);
+        assert_eq!(overall_verdict(Pass, Inconclusive), Inconclusive);
+        assert_eq!(overall_verdict(Inconclusive, Fail), Fail);
+        assert_eq!(overall_verdict(Fail, Pass), Fail);
+    }
 }

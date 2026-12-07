@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- Separate generator limits from target failures. A workload run or capacity
+  trial that lost offers only to `scheduler_late` now reports
+  `verdict: inconclusive` and exits `3` instead of `1`. Its `passed` field
+  stays `false`. Any target failure still reports `fail` and exits `1`.
+- Capacity searches no longer stop at a trial the generator could not
+  schedule. Those levels are listed in `generator_limited_levels`, and
+  `first_failure` only records target failures.
+- Executed workload reports add `generator.limited` and
+  `generator.scheduler_late_unsent`. Workload and capacity reports add a
+  top-level `verdict`, which is `preview` when nothing was sent. See
+  [Generator limits](docs/workloads.md#generator-limits-and-inconclusive-runs).
+
 ## 0.1.0-alpha.11 — First Signal
 
 - Select an actor and operation with `workload run --report-check ACTOR/OPERATION`.

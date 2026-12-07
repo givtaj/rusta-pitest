@@ -314,11 +314,21 @@ fn finish_json_report(
         );
         return Ok(ExitCode::FAILURE);
     }
-    Ok(if report["passed"].as_bool().unwrap_or(!execute) {
+    Ok(report_exit_code(report, execute))
+}
+
+/// Exit code for an executed report whose generator lost offers to its own
+/// schedule. The target was not judged, so this is neither a pass nor a failure.
+const EXIT_INCONCLUSIVE: u8 = 3;
+
+fn report_exit_code(report: &serde_json::Value, execute: bool) -> ExitCode {
+    if report["verdict"] == "inconclusive" {
+        ExitCode::from(EXIT_INCONCLUSIVE)
+    } else if report["passed"].as_bool().unwrap_or(!execute) {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
-    })
+    }
 }
 
 fn finish(document: output::Document, file: Option<output::ReportFile>) -> ExitCode {
@@ -351,5 +361,34 @@ async fn run_profile(
             eprintln!("Profile error: {error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn inconclusive_reports_get_their_own_exit_code() {
+        let code = |report| report_exit_code(&report, true);
+        assert_eq!(
+            code(json!({"passed": true, "verdict": "pass"})),
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            code(json!({"passed": false, "verdict": "fail"})),
+            ExitCode::FAILURE
+        );
+        assert_eq!(
+            code(json!({"passed": false, "verdict": "inconclusive"})),
+            ExitCode::from(EXIT_INCONCLUSIVE)
+        );
+        // Suite reports carry no verdict and keep their pass/fail exit codes.
+        assert_eq!(code(json!({"passed": false})), ExitCode::FAILURE);
+        assert_eq!(
+            report_exit_code(&json!({"passed": null}), false),
+            ExitCode::SUCCESS
+        );
     }
 }

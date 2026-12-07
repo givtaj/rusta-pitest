@@ -985,6 +985,42 @@ fn spawn(
     });
 }
 
+/// The unsent reason for offers the load generator could not start on time.
+/// It describes the client, never the target.
+pub(crate) const GENERATOR_LATE: &str = "scheduler_late";
+
+/// Copies the series as if offers lost to [`GENERATOR_LATE`] were never planned.
+fn without_generator_losses(series: &BTreeMap<SeriesKey, Metrics>) -> BTreeMap<SeriesKey, Metrics> {
+    series
+        .iter()
+        .map(|(key, metrics)| {
+            let mut sent = Metrics::new();
+            sent.merge(metrics);
+            if let Some(late) = sent.counts.reasons.remove(GENERATOR_LATE) {
+                sent.counts.unsent -= late;
+                sent.counts.offered -= late;
+            }
+            (key.clone(), sent)
+        })
+        .collect()
+}
+
+/// `pass`, `fail`, or `inconclusive` when only generator losses kept the run
+/// from passing. Target evidence of failure always wins over generator losses.
+fn run_verdict(
+    passed: bool,
+    generator_late: u64,
+    target_passed: impl FnOnce() -> bool,
+) -> &'static str {
+    if passed {
+        "pass"
+    } else if generator_late > 0 && target_passed() {
+        "inconclusive"
+    } else {
+        "fail"
+    }
+}
+
 fn scoped_metrics(series: &BTreeMap<SeriesKey, Metrics>, threshold: &Threshold) -> Metrics {
     let mut aggregate = Metrics::new();
     for (key, metrics) in series {
@@ -1084,7 +1120,7 @@ async fn run_with_executor(options: Options, executor: Executor) -> Result<Value
         let missing: Vec<_> = required.difference(&selected).cloned().collect();
         return Ok(checks.attach(
             json!({"schema_version":2,"kind":"workload","workload_version":1,"mode":"preview","runner":runner_metadata(),
-            "executed":false,"passed":null,"ready":options.base_url.is_some()&&(!writes||options.allow_writes)&&missing.is_empty(),
+            "executed":false,"passed":null,"verdict":"preview","ready":options.base_url.is_some()&&(!writes||options.allow_writes)&&missing.is_empty(),
             "required_operations":required,"missing_operations":missing,"requires_write_opt_in":writes,"runtime_secrets_loaded":false,
             "planned_requests":planned_requests(&plan),"groups":plan.groups.iter().map(|(id,group)|json!({"id":id,
                 "arrival_unit":if group.sequence.is_empty(){"request"}else{"sequence"},"reserved_capacity":group.max_in_flight})).collect::<Vec<_>>(),
@@ -1288,6 +1324,27 @@ async fn run_with_executor(options: Options, executor: Executor) -> Result<Value
         && aggregate.counts.cancelled == 0
         && failures_allowed
         && thresholds_passed;
+    let generator_late = aggregate
+        .counts
+        .reasons
+        .get(GENERATOR_LATE)
+        .copied()
+        .unwrap_or(0);
+    // A run that only failed because the generator missed its own schedule says
+    // nothing about the target. Judge the target on the offers that were sent.
+    let target_passed = || {
+        let sent = without_generator_losses(&recorder.metrics);
+        !setup_failed
+            && !interrupted
+            && !capture_incomplete
+            && aggregate.counts.cancelled == 0
+            && failures_have_allowances(&sent, &plan.thresholds)
+            // Too few samples is missing evidence, not a target failure.
+            && plan.thresholds.iter().all(|threshold| {
+                evaluate(threshold, &scoped_metrics(&sent, threshold))["reason"] != "maximum_exceeded"
+            })
+    };
+    let verdict = run_verdict(passed, generator_late, target_passed);
     let series:Vec<_>=recorder.metrics.iter().map(|((request,group,phase),metrics)|json!({"request":request,"group":group,"phase":phase,"metrics":metrics.json()})).collect();
     let arrival_window_secs = plan
         .phases
@@ -1296,7 +1353,8 @@ async fn run_with_executor(options: Options, executor: Executor) -> Result<Value
         .sum::<u64>() as f64
         / 1000.0;
     Ok(recorder.checks.attach(
-        json!({"schema_version":2,"kind":"workload","workload_version":1,"mode":"execute","executed":true,"passed":passed,"runner":runner_metadata(),
+        json!({"schema_version":2,"kind":"workload","workload_version":1,"mode":"execute","executed":true,"passed":passed,"verdict":verdict,
+        "generator":{"limited":generator_late>0,"scheduler_late_unsent":generator_late},"runner":runner_metadata(),
         "run_id":run_id,"wall_anchor_unix_ms":wall_anchor,"elapsed_secs":elapsed,"interrupted":interrupted,"setup_failed":setup_failed,
         "measurement":{"load_model":"fixed_arrival","clock":"monotonic_offsets_from_wall_anchor","latency_scope":"full_response_and_assertions_or_failure",
             "sequence_child_schedule":"sequence_offer_including_dependency_wait","retries":false,"redirects":false,"environment_proxies":false,
@@ -1975,6 +2033,58 @@ mod tests {
                 assert_eq!(records[1]["outcome"], "passed");
             }
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn generator_losses_are_inconclusive_unless_the_target_also_failed() {
+        for (executor, verdict) in [
+            (fake_http as Executor, "inconclusive"),
+            (failing_http as Executor, "fail"),
+        ] {
+            let options = options(minimal_value());
+            let path = options.plan.clone();
+            let handle = tokio::spawn(run_with_executor(options, executor));
+            tokio::task::yield_now().await;
+            tokio::time::advance(Duration::from_millis(350)).await;
+            let report = handle.await.unwrap().unwrap();
+            std::fs::remove_file(path).unwrap();
+            let late = report["counts"]["reasons"]["scheduler_late"]
+                .as_u64()
+                .unwrap();
+            assert!(late >= 3);
+            assert_eq!(report["passed"], false);
+            assert_eq!(report["verdict"], verdict);
+            assert_eq!(report["generator"]["limited"], true);
+            assert_eq!(report["generator"]["scheduler_late_unsent"], late);
+        }
+    }
+
+    #[test]
+    fn run_verdict_only_judges_the_target_when_the_generator_lost_offers() {
+        let unreachable = || -> bool { panic!("target is judged only after generator losses") };
+        assert_eq!(run_verdict(true, 5, unreachable), "pass");
+        assert_eq!(run_verdict(false, 0, unreachable), "fail");
+        assert_eq!(run_verdict(false, 5, || true), "inconclusive");
+        assert_eq!(run_verdict(false, 5, || false), "fail");
+    }
+
+    #[test]
+    fn generator_losses_are_removed_from_offered_and_unsent() {
+        let mut series = BTreeMap::new();
+        let mut metrics = Metrics::new();
+        metrics.counts.offered = 10;
+        metrics.counts.started = 6;
+        metrics.counts.unsent = 4;
+        metrics.counts.reasons.insert("scheduler_late".into(), 3);
+        metrics.counts.reasons.insert("capacity".into(), 1);
+        series.insert(("read".into(), "load".into(), "normal".into()), metrics);
+        let sent = without_generator_losses(&series);
+        let counts = &sent.values().next().unwrap().counts;
+        assert_eq!((counts.offered, counts.started, counts.unsent), (7, 6, 1));
+        assert_eq!(counts.reasons.get("scheduler_late"), None);
+        assert_eq!(counts.reasons["capacity"], 1);
+        // The original series still reports every loss.
+        assert_eq!(series.values().next().unwrap().counts.unsent, 4);
     }
 
     #[tokio::test(start_paused = true)]
