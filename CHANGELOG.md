@@ -2,12 +2,47 @@
 
 ## Unreleased
 
+- Fix the open-loop scheduler dropping its own requests above roughly 100–200
+  arrivals/second. `max_start_lag_ms` is now the only rule that skips an
+  arrival for lateness: an arrival is no longer skipped because the next one
+  is due, or because its phase or the arrival window ended, while it can still
+  start within the allowance. A client pause now causes a catch-up burst of at
+  most rate × allowance, shown in `start_lag`. Workload reports name this
+  policy `catch_up_within_start_lag_allowance` in `measurement.late_policy`
+  (was `skip_expired_no_catch_up`).
+- After a generator pause, once the catch-up has started an offer more than
+  5 ms late in a group, that group's slot or actor refusals are
+  `unsent: scheduler_late` instead of `capacity` or `actor_busy` until no offer
+  is overdue, because the burst took those slots. On-time refusals, and
+  refusals when the group's slots were already full, keep their reasons.
+  Consumers that interpret `scheduler_late` should check
+  `measurement.late_policy`.
+- Accept at most 2,000 arrivals/second per workload group, down from 10,000.
+  Higher rates fail validation with `workload_rate_limit`. A real-time test
+  checks that the scheduler, with the HTTP call replaced by a stub, starts
+  every offer at that rate; it is not a target or generator capacity claim.
+- A `max_start_lag_ms` of 0 is now rejected; the allowance is 1–60000 ms.
+- Ctrl-C during the final drain no longer extends the drain deadline.
+- `workload capacity` sustained trials and warmup run on the `workload run`
+  scheduler instead of a separate copy, and any free client slot takes an
+  arrival. Trial counts add `cancelled`, the started requests still running at
+  the trial's drain bound (its HTTP timeout plus one second), with reason
+  `drain_timeout`, and `started` is `completed + cancelled`. The plan budget
+  now includes each trial's start-lag allowance and drain margin. Warmup and
+  sustained trials follow the same lateness and catch-up rules as workloads;
+  capacity reports have no `late_policy` field, so the tool version identifies
+  the change.
+- Report schema versions stay at 2 for workload reports and 1 for capacity
+  reports: the changes above add a count, change the `late_policy` value, or
+  change which unsent reason a refusal gets, and are listed here.
 - Separate generator limits from target failures. A workload run that lost
   offers only to `scheduler_late` now reports `verdict: inconclusive` and
-  exits `3` instead of `1`. Its `passed` field stays `false`. Any target
+  exits `3` instead of `1`, including catch-up refusals counted as
+  `scheduler_late`. Its `passed` field stays `false`. Any target
   failure still reports `fail` and exits `1`. Scripts that test for exit
   code `1` exactly should also handle `3`.
-- A capacity trial that lost offers only to `scheduler_late` reports
+- A capacity trial that lost offers only to `scheduler_late`, with no
+  cancelled requests and every completed request passing, reports
   `verdict: inconclusive` and no longer stops the search. Those levels are
   listed in `generator_limited_levels`, and `first_failure` only records
   target failures. A capacity run exits `3` when generator losses left a

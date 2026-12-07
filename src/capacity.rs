@@ -17,7 +17,10 @@ use tokio::{sync::Semaphore, task::JoinSet, time::Instant};
 
 use crate::{
     cli::CapacityOptions,
-    workload::{GENERATOR_LATE, hist_json, load_plan_json, offers, runner_metadata, safe_id},
+    workload::{
+        self, FixedRate, FixedRateRun, GENERATOR_LATE, Signal, hist_json, load_plan_json, offers,
+        runner_metadata, safe_id,
+    },
     workload_http::{self, Actor, Outcome, PreparedRequest, RequestSpec},
 };
 
@@ -111,13 +114,27 @@ impl Plan {
             + repeats * offers(self.sustained.duration_ms, rate_ceiling)
             + bursts.iter().map(|size| u64::from(*size)).sum::<u64>()
             + repeats * u64::from(burst_ceiling);
+        // Fixed-rate trials (warmup, sustained levels and their confirmations)
+        // may also start offers up to the allowance late and drain for their
+        // HTTP timeout plus a margin.
+        let fixed_rate_trials = 1 + rates.len() as u64 + repeats;
         let total_ms = self.warmup.duration_ms
             + self.sustained.duration_ms * (rates.len() as u64 + repeats)
-            + self.timeout_ms * (1 + rates.len() as u64 + bursts.len() as u64 + 2 * repeats);
+            + self.timeout_ms * (1 + rates.len() as u64 + bursts.len() as u64 + 2 * repeats)
+            + (self.max_start_lag_ms + workload::FIXED_RATE_DRAIN_MARGIN_MS) * fixed_rate_trials;
         if total_offers > MAX_TOTAL_OFFERS || total_ms > MAX_TOTAL_MS {
             return Err("capacity_total_budget_exceeded".into());
         }
         Ok(())
+    }
+}
+
+/// Keep the error name a burst gives for a failed task.
+fn capacity_error(error: String) -> String {
+    if error == "workload_task_failed" {
+        "capacity_task_failed".into()
+    } else {
+        error
     }
 }
 
@@ -181,24 +198,22 @@ impl Drop for InFlight<'_> {
     }
 }
 
-enum Attempt {
-    Completed {
-        outcome: Outcome,
-        started: Instant,
-        finished: Instant,
-    },
-    Late,
+struct Attempt {
+    outcome: Outcome,
+    started: Instant,
+    finished: Instant,
 }
 
 struct Trial {
     level: u32,
     offered: u64,
-    started: u64,
+    completed: u64,
+    cancelled: u64,
     successful: u64,
     unsent: u64,
     no_status: u64,
     statuses: BTreeMap<u16, u64>,
-    reasons: BTreeMap<&'static str, u64>,
+    reasons: BTreeMap<String, u64>,
     all_latency: Latency,
     success_latency: Latency,
     peak: usize,
@@ -212,7 +227,8 @@ impl Trial {
         Self {
             level,
             offered,
-            started: 0,
+            completed: 0,
+            cancelled: 0,
             successful: 0,
             unsent: 0,
             no_status: 0,
@@ -227,15 +243,47 @@ impl Trial {
         }
     }
 
-    fn unsent(&mut self, count: u64, reason: &'static str) {
+    fn from_fixed_rate(level: u32, mut run: FixedRateRun) -> Self {
+        // Keep capacity's name for offers that an interrupt left unsent.
+        if run.interrupted
+            && let Some(count) = run.reasons.remove("run_cancelled")
+        {
+            *run.reasons.entry("run_interrupted".into()).or_default() += count;
+        }
+        Self {
+            level,
+            offered: run.offered,
+            completed: run.completed,
+            cancelled: run.cancelled,
+            successful: run.passed,
+            unsent: run.unsent,
+            no_status: run.no_status,
+            statuses: run.by_status,
+            reasons: run.reasons,
+            all_latency: Latency {
+                histogram: run.latency,
+                maximum_us: run.latency_max_us,
+            },
+            success_latency: Latency {
+                histogram: run.success_latency,
+                maximum_us: run.success_max_us,
+            },
+            peak: run.peak_in_flight,
+            elapsed: run.elapsed,
+            interrupted: run.interrupted,
+            latency_gate_passed: None,
+        }
+    }
+
+    fn unsent(&mut self, count: u64, reason: &str) {
         if count > 0 {
             self.unsent += count;
-            *self.reasons.entry(reason).or_default() += count;
+            *self.reasons.entry(reason.into()).or_default() += count;
         }
     }
 
     fn record(&mut self, outcome: Outcome, elapsed: Duration) {
-        self.started += 1;
+        self.completed += 1;
         self.all_latency.record(elapsed);
         if let Some(code) = outcome.status {
             *self.statuses.entry(code).or_default() += 1;
@@ -246,7 +294,7 @@ impl Trial {
             self.successful += 1;
             self.success_latency.record(elapsed);
         } else {
-            *self.reasons.entry(outcome.reason).or_default() += 1;
+            *self.reasons.entry(outcome.reason.into()).or_default() += 1;
         }
     }
 
@@ -261,8 +309,9 @@ impl Trial {
     }
 
     /// Pass, fail, or inconclusive when the only losses were offers the
-    /// generator could not start on time. Every offer that was sent must have
-    /// passed, and the latency gate counts only when something was sent.
+    /// generator could not start on time. No started request may have been
+    /// cancelled, every completed request must have passed, and the latency
+    /// gate counts only when something completed.
     fn verdict(&self) -> Verdict {
         let late = self.generator_late();
         if self.passed() {
@@ -270,8 +319,9 @@ impl Trial {
         } else if !self.interrupted
             && late > 0
             && self.unsent == late
-            && self.successful == self.started
-            && (self.started == 0 || self.latency_gate_passed.unwrap_or(true))
+            && self.cancelled == 0
+            && self.successful == self.completed
+            && (self.completed == 0 || self.latency_gate_passed.unwrap_or(true))
         {
             Verdict::Inconclusive
         } else {
@@ -288,8 +338,9 @@ impl Trial {
             "success_p95_gate_passed": self.latency_gate_passed,
             "elapsed_secs": self.elapsed.as_secs_f64(), "peak_client_in_flight": self.peak,
             "counts": {
-                "offered": self.offered, "started": self.started, "completed": self.started,
-                "passed": self.successful, "failed": self.started - self.successful,
+                "offered": self.offered, "started": self.completed + self.cancelled,
+                "completed": self.completed, "cancelled": self.cancelled,
+                "passed": self.successful, "failed": self.completed - self.successful,
                 "unsent": self.unsent, "reasons": self.reasons,
                 "by_status": self.statuses, "no_status": self.no_status,
             },
@@ -304,143 +355,21 @@ struct Runner<'a> {
     plan: &'a Plan,
     client: Client,
     request: Arc<PreparedRequest>,
-    interrupt: std::pin::Pin<Box<dyn Future<Output = std::io::Result<()>> + Send>>,
+    interrupt: Signal,
     interrupted: bool,
 }
 
 impl Runner<'_> {
-    fn spawn(
-        &self,
-        tasks: &mut JoinSet<Attempt>,
-        activity: &Arc<Activity>,
-        gate: Option<Arc<Semaphore>>,
-        latest_start: Option<Instant>,
-    ) {
-        let client = self.client.clone();
-        let request = self.request.clone();
-        let activity = activity.clone();
-        tasks.spawn(async move {
-            if let Some(gate) = gate {
-                gate.acquire()
-                    .await
-                    .expect("start gate remains open")
-                    .forget();
-            }
-            let started = Instant::now();
-            if latest_start.is_some_and(|deadline| started >= deadline) {
-                return Attempt::Late;
-            }
-            let current = activity.current.fetch_add(1, Relaxed) + 1;
-            let _in_flight = InFlight(&activity);
-            activity.peak.fetch_max(current, Relaxed);
-            let outcome = workload_http::execute(&client, &request).await;
-            Attempt::Completed {
-                outcome,
-                started,
-                finished: Instant::now(),
-            }
-        });
-    }
-
     async fn trial(
         &mut self,
         schedule: Schedule,
         level: u32,
         measured: bool,
     ) -> Result<Trial, String> {
-        let origin = Instant::now();
-        let mut tasks = JoinSet::new();
-        let activity = Arc::new(Activity::default());
-        let (offered, end, mut next) = match schedule {
-            Schedule::FixedRate { duration_ms } => (
-                offers(duration_ms, level),
-                origin + Duration::from_millis(duration_ms),
-                0,
-            ),
-            Schedule::Burst => {
-                let gate = Arc::new(Semaphore::new(0));
-                for _ in 0..level {
-                    self.spawn(&mut tasks, &activity, Some(gate.clone()), None);
-                }
-                tokio::select! {
-                    biased;
-                    result = &mut self.interrupt => {
-                        result.map_err(|_| "capacity_interrupt_handler_unavailable")?;
-                        self.interrupted = true;
-                        tasks.shutdown().await;
-                        let mut trial = Trial::new(level, u64::from(level));
-                        trial.interrupted = true;
-                        trial.unsent(trial.offered, "run_interrupted");
-                        return Ok(trial);
-                    }
-                    // All requests have been admitted before the shared gate opens.
-                    _ = std::future::ready(()) => gate.add_permits(level as usize),
-                }
-                (u64::from(level), origin, u64::from(level))
-            }
+        let mut trial = match schedule {
+            Schedule::FixedRate { duration_ms } => self.fixed_rate(duration_ms, level).await?,
+            Schedule::Burst => self.burst(level).await?,
         };
-        let offer_time =
-            |index: u64| origin + Duration::from_nanos(index * 1_000_000_000 / u64::from(level));
-        let mut trial = Trial::new(level, offered);
-        let mut window_open = matches!(schedule, Schedule::FixedRate { .. });
-        let mut window_end = end;
-        let mut last_finished = origin;
-
-        while window_open || !tasks.is_empty() {
-            let wake = if next < offered {
-                offer_time(next).min(end)
-            } else {
-                end
-            };
-            tokio::select! {
-                biased;
-                result = &mut self.interrupt, if !self.interrupted => {
-                    result.map_err(|_| "capacity_interrupt_handler_unavailable")?;
-                    self.interrupted = true;
-                    if window_open {
-                        window_end = Instant::now().min(end);
-                        trial.unsent(offered - next, "run_interrupted");
-                        window_open = false;
-                    }
-                }
-                result = tasks.join_next(), if !tasks.is_empty() => {
-                    match result.expect("pending task").map_err(|_| "capacity_task_failed")? {
-                        Attempt::Completed { outcome, started, finished } => {
-                            last_finished = last_finished.max(finished);
-                            trial.record(outcome, finished - started);
-                        }
-                        Attempt::Late => trial.unsent(1, "scheduler_late"),
-                    }
-                }
-                _ = async {
-                    if wake > Instant::now() {
-                        tokio::time::sleep_until(wake).await;
-                    }
-                }, if window_open => {
-                    let now = Instant::now();
-                    if now >= end {
-                        trial.unsent(offered - next, "scheduler_late");
-                        window_open = false;
-                        continue;
-                    }
-                    let lag = Duration::from_millis(self.plan.max_start_lag_ms);
-                    // One nanosecond makes the configured lag allowance inclusive.
-                    let expiry = (wake + lag + Duration::from_nanos(1)).min(end);
-                    let expiry = if next + 1 < offered { expiry.min(offer_time(next + 1)) } else { expiry };
-                    if now >= expiry {
-                        trial.unsent(1, "scheduler_late");
-                    } else if tasks.len() >= self.plan.max_in_flight {
-                        trial.unsent(1, "capacity");
-                    } else {
-                        self.spawn(&mut tasks, &activity, None, Some(expiry));
-                    }
-                    next += 1;
-                }
-            }
-        }
-        trial.interrupted = self.interrupted;
-        trial.elapsed = window_end.max(last_finished) - origin;
-        trial.peak = activity.peak.load(Relaxed);
         if measured {
             trial.latency_gate_passed = self.plan.max_success_p95_ms.map(|maximum| {
                 !trial.success_latency.histogram.is_empty()
@@ -448,6 +377,94 @@ impl Runner<'_> {
                         <= maximum
             });
         }
+        Ok(trial)
+    }
+
+    /// Fixed arrivals run on the workload engine, the one open-loop scheduler.
+    async fn fixed_rate(&mut self, duration_ms: u64, level: u32) -> Result<Trial, String> {
+        let run = workload::fixed_rate(
+            FixedRate {
+                operation: &self.plan.operation,
+                request: &self.plan.request,
+                prepared: &self.request,
+                duration_ms,
+                rate: level,
+                max_in_flight: self.plan.max_in_flight,
+                timeout_ms: self.plan.timeout_ms,
+                max_start_lag_ms: self.plan.max_start_lag_ms,
+            },
+            &self.client,
+            &mut self.interrupt,
+        )
+        .await
+        .map_err(capacity_error)?;
+        if run.signal_failed {
+            return Err("capacity_interrupt_handler_unavailable".into());
+        }
+        self.interrupted |= run.interrupted;
+        Ok(Trial::from_fixed_rate(level, run))
+    }
+
+    /// A burst releases every request from one start gate at once.
+    async fn burst(&mut self, level: u32) -> Result<Trial, String> {
+        let origin = Instant::now();
+        let mut tasks = JoinSet::new();
+        let activity = Arc::new(Activity::default());
+        let gate = Arc::new(Semaphore::new(0));
+        for _ in 0..level {
+            let client = self.client.clone();
+            let request = self.request.clone();
+            let activity = activity.clone();
+            let gate = gate.clone();
+            tasks.spawn(async move {
+                gate.acquire()
+                    .await
+                    .expect("start gate remains open")
+                    .forget();
+                let started = Instant::now();
+                let current = activity.current.fetch_add(1, Relaxed) + 1;
+                let _in_flight = InFlight(&activity);
+                activity.peak.fetch_max(current, Relaxed);
+                let outcome = workload_http::execute(&client, &request).await;
+                Attempt {
+                    outcome,
+                    started,
+                    finished: Instant::now(),
+                }
+            });
+        }
+        let mut trial = Trial::new(level, u64::from(level));
+        tokio::select! {
+            biased;
+            result = &mut self.interrupt => {
+                result.map_err(|_| "capacity_interrupt_handler_unavailable")?;
+                self.interrupted = true;
+                tasks.shutdown().await;
+                trial.interrupted = true;
+                trial.unsent(trial.offered, "run_interrupted");
+                return Ok(trial);
+            }
+            // All requests have been admitted before the shared gate opens.
+            _ = std::future::ready(()) => gate.add_permits(level as usize),
+        }
+        let mut last_finished = origin;
+        while !tasks.is_empty() {
+            tokio::select! {
+                biased;
+                result = &mut self.interrupt, if !self.interrupted => {
+                    result.map_err(|_| "capacity_interrupt_handler_unavailable")?;
+                    self.interrupted = true;
+                }
+                result = tasks.join_next() => {
+                    let attempt = result.expect("pending task").map_err(|_| "capacity_task_failed")?;
+                    last_finished = last_finished.max(attempt.finished);
+                    trial.record(attempt.outcome, attempt.finished - attempt.started);
+                }
+            }
+        }
+        trial.interrupted = self.interrupted;
+        trial.elapsed = last_finished - origin;
+        trial.peak = activity.peak.load(Relaxed);
         Ok(trial)
     }
 }
@@ -718,9 +735,124 @@ mod tests {
     use super::*;
     use std::collections::VecDeque;
 
+    fn run(interrupted: bool) -> FixedRateRun {
+        FixedRateRun {
+            offered: 10,
+            completed: 5,
+            passed: 4,
+            cancelled: 1,
+            unsent: 4,
+            reasons: BTreeMap::from([
+                ("run_cancelled".into(), 3),
+                ("scheduler_late".into(), 1),
+                ("timeout".into(), 1),
+                ("drain_timeout".into(), 1),
+            ]),
+            by_status: BTreeMap::from([(200, 4)]),
+            no_status: 1,
+            latency: Histogram::new(3).unwrap(),
+            latency_max_us: 0,
+            success_latency: Histogram::new(3).unwrap(),
+            success_max_us: 0,
+            peak_in_flight: 2,
+            elapsed: Duration::from_secs(1),
+            interrupted,
+            signal_failed: false,
+        }
+    }
+
+    #[test]
+    fn fixed_rate_runs_keep_capacity_reason_names_and_count_cancelled_as_started() {
+        for interrupted in [true, false] {
+            let trial = Trial::from_fixed_rate(10, run(interrupted));
+            assert!(!trial.passed());
+            let report = trial.json("search", None, 10);
+            let counts = &report["counts"];
+            assert_eq!(counts["started"], 6);
+            assert_eq!(counts["cancelled"], 1);
+            assert_eq!(counts["failed"], 1);
+            // Only an interrupted trial renames the engine's run_cancelled.
+            let cancelled = if interrupted {
+                "run_interrupted"
+            } else {
+                "run_cancelled"
+            };
+            assert_eq!(
+                counts["reasons"],
+                json!({"drain_timeout": 1, cancelled: 3, "scheduler_late": 1, "timeout": 1})
+            );
+        }
+    }
+
+    #[test]
+    fn a_fixed_rate_trial_that_only_lost_catch_up_offers_is_inconclusive() {
+        let stalled = |cancelled: u64| {
+            let mut run = run(false);
+            run.completed = 6 - cancelled;
+            run.passed = 6 - cancelled;
+            run.cancelled = cancelled;
+            run.unsent = 4;
+            run.reasons = BTreeMap::from([("scheduler_late".into(), 4)]);
+            if cancelled > 0 {
+                run.reasons.insert("drain_timeout".into(), cancelled);
+            }
+            Trial::from_fixed_rate(10, run)
+        };
+        assert_eq!(stalled(0).verdict(), Verdict::Inconclusive);
+        // A request still running at the drain bound is the target's.
+        assert_eq!(stalled(1).verdict(), Verdict::Fail);
+    }
+
+    #[test]
+    fn the_budget_counts_each_fixed_rate_trials_allowance_and_drain_margin() {
+        // Warmup, 12 sustained levels and 2 confirmations are 15 fixed-rate
+        // trials, each adding its allowance and the 1 s drain margin to
+        // 1,000 + 14 x sustained + 18 x 100 ms.
+        let plan = |sustained_ms: u64, allowance_ms: u64| -> Plan {
+            serde_json::from_value(json!({
+                "capacity_version": 1, "operation": "read", "actor": {},
+                "request": {"method": "GET", "path": "/ready"},
+                "warmup": {"duration_ms": 1000, "rate_per_sec": 1},
+                "sustained": {"duration_ms": sustained_ms, "rates_per_sec": (1..=12).collect::<Vec<u32>>()},
+                "bursts": {"sizes": [1]},
+                "max_in_flight": 1, "timeout_ms": 100, "max_start_lag_ms": allowance_ms,
+            }))
+            .unwrap()
+        };
+        for (sustained_ms, allowance_ms, accepted) in [
+            // 1,193,815 ms.
+            (84_000, 1, true),
+            // 1,207,815 ms; 1,192,800 without the allowance and margin.
+            (85_000, 1, false),
+            // 1,186,815 ms.
+            (83_500, 1, true),
+            // 1,201,800 ms; 1,186,800 without the allowance, and 1,199,800
+            // if only 14 trials were counted.
+            (83_500, 1_000, false),
+        ] {
+            assert_eq!(
+                plan(sustained_ms, allowance_ms).validate().err(),
+                (!accepted).then(|| "capacity_total_budget_exceeded".to_owned()),
+                "{sustained_ms} ms trials with a {allowance_ms} ms allowance"
+            );
+        }
+    }
+
+    #[test]
+    fn a_failed_engine_task_keeps_the_capacity_error_name() {
+        assert_eq!(
+            capacity_error("workload_task_failed".into()),
+            "capacity_task_failed"
+        );
+        assert_eq!(
+            capacity_error("capacity_interrupt_handler_unavailable".into()),
+            "capacity_interrupt_handler_unavailable"
+        );
+    }
+
     fn trial(offered: u64, passed: u64, late: u64, failed: u64) -> Trial {
         let mut trial = Trial::new(10, offered);
-        trial.started = passed + failed;
+        trial.completed = passed + failed;
         trial.successful = passed;
         trial.unsent(late, GENERATOR_LATE);
         trial
@@ -799,6 +931,11 @@ mod tests {
         let mut cut_short = late();
         cut_short.interrupted = true;
         assert_eq!(cut_short.verdict(), Verdict::Fail);
+        // A request still running at the drain bound is a target failure.
+        let mut stuck = trial(10, 8, 1, 0);
+        stuck.cancelled = 1;
+        stuck.reasons.insert("drain_timeout".into(), 1);
+        assert_eq!(stuck.verdict(), Verdict::Fail);
         let json = late().json("search", None, 10);
         assert_eq!(json["verdict"], "inconclusive");
         assert_eq!(

@@ -8,7 +8,10 @@ use std::{
     io::Read,
     path::PathBuf,
     pin::Pin,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering::Relaxed},
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -24,6 +27,18 @@ const MAX_PLAN_BYTES: u64 = 1024 * 1024;
 const MAX_OFFERS: u64 = 1_000_000;
 const MAX_SERIES: usize = 512;
 const MAX_PREPARED_PAIRS: usize = 512;
+/// The highest accepted arrival rate per group. A real-time test runs the
+/// scheduler alone at this rate, with the HTTP call replaced by a stub, and
+/// requires one of three one-second attempts to start every offer within the
+/// default allowance. It is not a claim about any target or about HTTP work.
+pub(crate) const MAX_RATE: u32 = 2_000;
+/// A fixed-rate trial's drain bound is its HTTP timeout plus this margin, so
+/// every admitted request ends under its own timeout first.
+pub(crate) const FIXED_RATE_DRAIN_MARGIN_MS: u64 = 1_000;
+/// An offer started this far behind schedule means the generator itself
+/// paused. Healthy start lag on a loopback target was 1.5–2 ms at p95 and
+/// 2–8 ms at p99, so 5 ms rarely trips on an ordinary timer tick.
+const CATCH_UP_LAG: Duration = Duration::from_millis(5);
 
 pub struct Options {
     pub plan: PathBuf,
@@ -86,6 +101,10 @@ struct Group {
     requests: Vec<String>,
     #[serde(default)]
     sequence: Vec<Step>,
+    /// Set only by `workload capacity`, never by a plan file: its actors are
+    /// copies of one credential, so any free one may take an arrival.
+    #[serde(skip)]
+    interchangeable_actors: bool,
 }
 
 impl Group {
@@ -159,6 +178,9 @@ struct Counts {
     unsent: u64,
     complete_http_responses: u64,
     reasons: BTreeMap<String, u64>,
+    /// Status detail for `workload capacity`; workload reports omit it.
+    by_status: BTreeMap<u16, u64>,
+    no_status: u64,
 }
 
 impl Counts {
@@ -174,6 +196,10 @@ impl Counts {
         for (key, count) in &other.reasons {
             *self.reasons.entry(key.clone()).or_default() += count;
         }
+        for (status, count) in &other.by_status {
+            *self.by_status.entry(*status).or_default() += count;
+        }
+        self.no_status += other.no_status;
     }
 
     fn json(&self) -> Value {
@@ -189,9 +215,12 @@ impl Counts {
 struct Metrics {
     counts: Counts,
     latency: Histogram<u64>,
+    /// Passing attempts only, for `workload capacity`; workload reports omit it.
+    success_latency: Histogram<u64>,
     lag: Histogram<u64>,
     scheduled_latency: Histogram<u64>,
     latency_max_us: u64,
+    success_max_us: u64,
     lag_max_us: u64,
     scheduled_max_us: u64,
 }
@@ -201,9 +230,11 @@ impl Metrics {
         Self {
             counts: Counts::default(),
             latency: Histogram::new(3).expect("valid precision"),
+            success_latency: Histogram::new(3).expect("valid precision"),
             lag: Histogram::new(3).expect("valid precision"),
             scheduled_latency: Histogram::new(3).expect("valid precision"),
             latency_max_us: 0,
+            success_max_us: 0,
             lag_max_us: 0,
             scheduled_max_us: 0,
         }
@@ -213,11 +244,15 @@ impl Metrics {
         self.latency
             .add(&other.latency)
             .expect("matching histograms");
+        self.success_latency
+            .add(&other.success_latency)
+            .expect("matching histograms");
         self.lag.add(&other.lag).expect("matching histograms");
         self.scheduled_latency
             .add(&other.scheduled_latency)
             .expect("matching histograms");
         self.latency_max_us = self.latency_max_us.max(other.latency_max_us);
+        self.success_max_us = self.success_max_us.max(other.success_max_us);
         self.lag_max_us = self.lag_max_us.max(other.lag_max_us);
         self.scheduled_max_us = self.scheduled_max_us.max(other.scheduled_max_us);
     }
@@ -290,7 +325,6 @@ struct Cursor {
     group: String,
     phase: String,
     phase_start_ns: u64,
-    phase_end_ns: u64,
     rate: u32,
     next: u64,
     total: u64,
@@ -301,10 +335,6 @@ impl Cursor {
         self.phase_start_ns
             + ((u128::from(self.next) * 1_000_000_000) / u128::from(self.rate)) as u64
     }
-    fn next_offset_ns(&self) -> u64 {
-        self.phase_start_ns
-            + ((u128::from(self.next + 1) * 1_000_000_000) / u128::from(self.rate)) as u64
-    }
 }
 
 struct Active {
@@ -312,7 +342,9 @@ struct Active {
     group: String,
     phase: String,
     scheduled: Instant,
-    phase_end: Instant,
+    /// The first request must start by this instant: `scheduled` plus the
+    /// start-lag allowance, the only rule that skips an offer for lateness.
+    start_by: Instant,
     actual_started: Arc<Mutex<Option<Instant>>>,
     steps: Vec<Step>,
     step: usize,
@@ -327,7 +359,7 @@ enum TaskResult {
         started: Instant,
         finished: Instant,
     },
-    PhaseExpired {
+    StartLagExpired {
         id: u64,
     },
 }
@@ -350,7 +382,7 @@ impl TaskResult {
                 recorder.finish(&request, &outcome, started, finished);
                 (request, Some(outcome))
             }
-            Self::PhaseExpired { id } => {
+            Self::StartLagExpired { id } => {
                 let request = active.remove(&id).expect("tracked request");
                 // Dispatch reserved a slot, but the executor was never called.
                 recorder
@@ -368,15 +400,50 @@ impl TaskResult {
     }
 }
 
+/// Requests from their first poll until their terminal outcome.
+#[derive(Default)]
+struct Gauge {
+    current: AtomicUsize,
+    peak: AtomicUsize,
+}
+
+struct Running(Arc<Gauge>);
+
+impl Running {
+    fn new(gauge: Arc<Gauge>) -> Self {
+        let current = gauge.current.fetch_add(1, Relaxed) + 1;
+        gauge.peak.fetch_max(current, Relaxed);
+        Self(gauge)
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.current.fetch_sub(1, Relaxed);
+    }
+}
+
 struct Recorder {
     origin: Instant,
     checks: ReportChecks,
     metrics: BTreeMap<SeriesKey, Metrics>,
     capture: Capture,
     next_request: u64,
+    in_flight: Arc<Gauge>,
 }
 
 impl Recorder {
+    fn new(origin: Instant, checks: ReportChecks, evidence: &EvidenceOptions) -> Self {
+        Self {
+            origin,
+            checks,
+            metrics: BTreeMap::new(),
+            capture: Capture::new(evidence),
+            next_request: 0,
+            in_flight: Arc::default(),
+        }
+    }
+
     fn series(&mut self, request: &str, group: &str, phase: &str) -> &mut Metrics {
         self.metrics
             .entry((request.into(), group.into(), phase.into()))
@@ -473,10 +540,20 @@ impl Recorder {
             &active.phase,
         );
         metrics.counts.completed += 1;
+        let latency = micros(finished.saturating_duration_since(started));
         if outcome.passed {
             metrics.counts.passed += 1;
+            metrics
+                .success_latency
+                .record(latency)
+                .expect("bounded duration");
+            metrics.success_max_us = metrics.success_max_us.max(latency);
         } else {
             metrics.counts.failed += 1;
+        }
+        match outcome.status {
+            Some(status) => *metrics.counts.by_status.entry(status).or_default() += 1,
+            None => metrics.counts.no_status += 1,
         }
         if outcome.response_complete {
             metrics.counts.complete_http_responses += 1;
@@ -609,7 +686,7 @@ fn validate(plan: &Plan) -> Result<(), String> {
         || plan.timeout_ms > 300_000
         || plan.drain_timeout_ms == 0
         || plan.drain_timeout_ms > 300_000
-        || plan.max_start_lag_ms > 60_000
+        || !(1..=60_000).contains(&plan.max_start_lag_ms)
         || plan.evidence.max_records > 100_000
         || plan.evidence.max_bytes > 64 * 1024 * 1024
     {
@@ -686,7 +763,7 @@ fn validate(plan: &Plan) -> Result<(), String> {
         total_duration += phase.duration_ms;
         for (name, rate) in &phase.rates {
             let group = plan.groups.get(name).ok_or("unknown_workload_group")?;
-            if *rate > 10_000 {
+            if *rate > MAX_RATE {
                 return Err("workload_rate_limit".into());
             }
             total_requests += offers(phase.duration_ms, *rate) * group.sequence.len().max(1) as u64;
@@ -811,21 +888,19 @@ fn cursors(plan: &Plan) -> Vec<Cursor> {
     let mut result = Vec::new();
     let mut phase_start_ns = 0;
     for phase in &plan.phases {
-        let phase_end_ns = phase_start_ns + phase.duration_ms * 1_000_000;
         for (group, rate) in &phase.rates {
             if *rate > 0 {
                 result.push(Cursor {
                     group: group.clone(),
                     phase: phase.name.clone(),
                     phase_start_ns,
-                    phase_end_ns,
                     rate: *rate,
                     next: 0,
                     total: offers(phase.duration_ms, *rate),
                 });
             }
         }
-        phase_start_ns = phase_end_ns;
+        phase_start_ns += phase.duration_ms * 1_000_000;
     }
     result
 }
@@ -864,12 +939,13 @@ fn arrival(plan: &Plan, cursor: &Cursor, origin: Instant) -> Active {
     } else {
         group.sequence.clone()
     };
+    let scheduled = origin + Duration::from_nanos(cursor.offset_ns());
     Active {
         actor: group.actors[cursor.next as usize % group.actors.len()].clone(),
         group: cursor.group.clone(),
         phase: cursor.phase.clone(),
-        scheduled: origin + Duration::from_nanos(cursor.offset_ns()),
-        phase_end: origin + Duration::from_nanos(cursor.phase_end_ns),
+        scheduled,
+        start_by: scheduled + Duration::from_millis(plan.max_start_lag_ms),
         actual_started: Arc::new(Mutex::new(None)),
         steps,
         step: 0,
@@ -968,13 +1044,17 @@ fn spawn(
         .clone();
     let client = client.clone();
     let group = active.group.clone();
-    let admission_deadline = (active.step == 0).then_some(active.phase_end);
+    let gauge = recorder.in_flight.clone();
+    // Dispatch is provisional: a first request whose task is polled after its
+    // start-lag allowance is reported late instead of being sent.
+    let start_by = (active.step == 0).then_some(active.start_by);
     tasks.spawn(async move {
         let started = Instant::now();
-        if admission_deadline.is_some_and(|deadline| started >= deadline) {
-            return TaskResult::PhaseExpired { id };
+        if start_by.is_some_and(|deadline| started > deadline) {
+            return TaskResult::StartLagExpired { id };
         }
         *actual_started.lock().expect("start timestamp lock") = Some(started);
+        let _running = Running::new(gauge);
         let outcome = executor(group, client, request).await;
         TaskResult::Completed {
             id,
@@ -1153,7 +1233,7 @@ async fn run_with_executor(options: Options, executor: Executor) -> Result<Value
         ));
     }
     let client = workload_http::client(plan.timeout_ms)?;
-    let mut signal = Box::pin(tokio::signal::ctrl_c());
+    let mut signal: Signal = Box::pin(tokio::signal::ctrl_c());
     let mut setup_rows = Vec::new();
     let mut setup_failed = false;
     let mut interrupted = false;
@@ -1178,155 +1258,31 @@ async fn run_with_executor(options: Options, executor: Executor) -> Result<Value
         .unwrap_or_default()
         .as_millis();
     let run_id = format!("run-{}-{}", wall_anchor, std::process::id());
-    let mut recorder = Recorder {
-        origin,
-        checks,
-        metrics: BTreeMap::new(),
-        capture: Capture::new(&plan.evidence),
-        next_request: 0,
+    let engine = Engine {
+        plan: &plan,
+        prepared: &prepared,
+        client: &client,
+        executor,
     };
-    let mut cursors = cursors(&plan);
-    initialize_metrics(&plan, &cursors, &mut recorder);
-    let mut sequence_counts = Counts::default();
-    for cursor in &cursors {
-        if !plan.groups[&cursor.group].sequence.is_empty() {
-            sequence_counts.offered += cursor.total;
-        }
-    }
-    let end =
-        origin + Duration::from_millis(plan.phases.iter().map(|phase| phase.duration_ms).sum());
-    let mut stopping = setup_failed || interrupted;
-    let mut drain_end = if stopping {
-        Some(origin + Duration::from_millis(plan.drain_timeout_ms))
-    } else {
-        None
-    };
-    let mut active = BTreeMap::<u64, Active>::new();
-    let mut group_active = BTreeMap::<String, usize>::new();
-    let mut actor_active = BTreeSet::<String>::new();
-    let mut tasks = JoinSet::<TaskResult>::new();
-    let mut next_task = 0u64;
-    let mut capture_incomplete = interrupted;
-    loop {
-        let now = Instant::now();
-        if !stopping && now >= end {
-            stopping = true;
-            drain_end = Some(now + Duration::from_millis(plan.drain_timeout_ms));
-        }
-        if stopping {
-            // Finish/abort active HTTP first. Future-offer bookkeeping cannot
-            // postpone the drain deadline or turn completed work into cancellation.
-            if active.is_empty() {
-                break;
-            }
-            if drain_end.is_some_and(|deadline| now >= deadline) {
-                capture_incomplete |=
-                    finish_drain(&mut tasks, &mut active, &mut recorder, &mut sequence_counts)
-                        .await?;
-                break;
-            }
-        }
-        let next = cursors
-            .iter()
-            .enumerate()
-            .filter(|(_, cursor)| cursor.next < cursor.total)
-            .min_by_key(|(_, cursor)| cursor.offset_ns())
-            .map(|(index, cursor)| (index, origin + Duration::from_nanos(cursor.offset_ns())));
-        let wake = if stopping {
-            drain_end.expect("drain deadline")
-        } else {
-            next.map_or(end, |(_, at)| at.min(end))
-        };
-        tokio::select! {
-            biased;
-            completion=tasks.join_next(),if !tasks.is_empty()=>{
-                let result = completion.expect("pending task").map_err(|_| "workload_task_failed")?;
-                let (mut request, outcome) = result.record(&mut active, &mut recorder, &mut sequence_counts);
-                if let Some(outcome) = outcome {
-                    let next_step = request.step + 1;
-                    let remaining = next_step < request.steps.len();
-                    if remaining && outcome.passed && !interrupted && !setup_failed {
-                        request.step = next_step;
-                        next_task += 1;
-                        spawn(&mut request, next_task, &prepared, &client, &mut recorder, &mut tasks, executor);
-                        active.insert(next_task, request);
-                        continue;
-                    }
-                    if remaining {
-                        recorder.unsent(&request, next_step, if interrupted || setup_failed { "run_cancelled" } else { "dependency_failed" });
-                    }
-                    if request.sequence.is_some() {
-                        if (interrupted || setup_failed) && remaining {
-                            sequence_counts.cancelled += 1;
-                        } else {
-                            sequence_counts.completed += 1;
-                            if outcome.passed { sequence_counts.passed += 1; } else { sequence_counts.failed += 1; }
-                        }
-                    }
-                }
-                *group_active.get_mut(&request.group).expect("group reservation") -= 1;
-                actor_active.remove(&request.actor);
-            },
-            _=&mut signal,if !interrupted=>{
-                interrupted=true;capture_incomplete=true;stopping=true;
-                drain_end=Some(Instant::now()+Duration::from_millis(plan.drain_timeout_ms));
-            },
-            // An offer that is already due needs no timer tick.
-            _ = async {
-                if wake > now {
-                    tokio::time::sleep_until(wake).await;
-                }
-            } => {
-                if stopping { continue; }
-                let Some((index, _)) = next else { continue };
-                let cursor = &mut cursors[index];
-                let mut request = arrival(&plan, cursor, origin);
-                let now = Instant::now();
-                let expired = now >= request.phase_end
-                    || now.saturating_duration_since(request.scheduled) > Duration::from_millis(plan.max_start_lag_ms)
-                    || (cursor.next + 1 < cursor.total && origin + Duration::from_nanos(cursor.next_offset_ns()) <= now);
-                let reason = if expired {
-                    Some("scheduler_late")
-                } else if group_active.get(&request.group).copied().unwrap_or(0) >= plan.groups[&request.group].max_in_flight {
-                    Some("capacity")
-                } else if actor_active.contains(&request.actor) {
-                    Some("actor_busy")
-                } else {
-                    None
-                };
-                if let Some(reason) = reason {
-                    recorder.unsent(&request, 0, reason);
-                    if request.sequence.is_some() { sequence_counts.unsent += 1; }
-                } else {
-                    if request.sequence.is_some() { sequence_counts.started += 1; }
-                    *group_active.entry(request.group.clone()).or_default() += 1;
-                    actor_active.insert(request.actor.clone());
-                    next_task += 1;
-                    spawn(&mut request, next_task, &prepared, &client, &mut recorder, &mut tasks, executor);
-                    active.insert(next_task, request);
-                }
-                cursor.next += 1;
-            }
-        }
-    }
-    // The measured window includes the drain. Final accounting and report
-    // generation must not change elapsed time or completed throughput.
-    let elapsed = origin.elapsed().as_secs_f64();
+    let Drive {
+        recorder,
+        sequence_counts,
+        elapsed,
+        interrupted,
+        capture_incomplete,
+        ..
+    } = drive(
+        &engine,
+        &mut signal,
+        Recorder::new(origin, checks, &plan.evidence),
+        setup_failed,
+        interrupted,
+    )
+    .await?;
+    // Report generation must not change elapsed time or completed throughput.
+    let elapsed = elapsed.as_secs_f64();
     #[cfg(test)]
     tests::advance_reporting_clock().await;
-    let remaining_reason = if setup_failed {
-        "setup_failed"
-    } else if interrupted {
-        "run_cancelled"
-    } else {
-        "scheduler_late"
-    };
-    for cursor in &mut cursors {
-        if !plan.groups[&cursor.group].sequence.is_empty() {
-            sequence_counts.unsent += cursor.total - cursor.next;
-        }
-        recorder.bulk_unsent(&plan, cursor, remaining_reason);
-    }
     let mut aggregate = Metrics::new();
     for metrics in recorder.metrics.values() {
         aggregate.merge(metrics);
@@ -1381,7 +1337,7 @@ async fn run_with_executor(options: Options, executor: Executor) -> Result<Value
         "run_id":run_id,"wall_anchor_unix_ms":wall_anchor,"elapsed_secs":elapsed,"interrupted":interrupted,"setup_failed":setup_failed,
         "measurement":{"load_model":"fixed_arrival","clock":"monotonic_offsets_from_wall_anchor","latency_scope":"full_response_and_assertions_or_failure",
             "sequence_child_schedule":"sequence_offer_including_dependency_wait","retries":false,"redirects":false,"environment_proxies":false,
-            "group_capacity":"reserved_no_borrowing","late_policy":"skip_expired_no_catch_up","max_start_lag_ms":plan.max_start_lag_ms,
+            "group_capacity":"reserved_no_borrowing","late_policy":"catch_up_within_start_lag_allowance","max_start_lag_ms":plan.max_start_lag_ms,
             "error_rate_denominator":"completed","unsent_rate_denominator":"offered","completed_definition":"terminal_attempts_excluding_cancelled",
             "http_response_count_definition":"fully_consumed_response_bodies","max_in_flight":plan.max_in_flight,"timeout_ms":plan.timeout_ms,"drain_timeout_ms":plan.drain_timeout_ms},
         "counts":aggregate.counts.json(),"metrics":aggregate.json(),"series":series,"sequence_counts":sequence_counts.json(),
@@ -1393,6 +1349,356 @@ async fn run_with_executor(options: Options, executor: Executor) -> Result<Value
         "evidence":recorder.capture.json(capture_incomplete)}),
         true,
     ))
+}
+
+pub(crate) type Signal = Pin<Box<dyn Future<Output = std::io::Result<()>> + Send>>;
+
+/// What the open-loop engine needs to run a validated plan.
+struct Engine<'a> {
+    plan: &'a Plan,
+    prepared: &'a Prepared,
+    client: &'a Client,
+    executor: Executor,
+}
+
+/// The engine's accounting, before a command builds its report from it.
+struct Drive {
+    recorder: Recorder,
+    sequence_counts: Counts,
+    /// From the first arrival through the drain, excluding report processing.
+    elapsed: Duration,
+    interrupted: bool,
+    /// The interrupt handler failed; the run stopped as if interrupted.
+    signal_failed: bool,
+    capture_incomplete: bool,
+}
+
+/// The one open-loop scheduler. `workload run` and the sustained trials of
+/// `workload capacity` both offer their fixed arrivals here.
+async fn drive(
+    engine: &Engine<'_>,
+    signal: &mut Signal,
+    mut recorder: Recorder,
+    setup_failed: bool,
+    mut interrupted: bool,
+) -> Result<Drive, String> {
+    let Engine {
+        plan,
+        prepared,
+        client,
+        executor,
+    } = *engine;
+    let origin = recorder.origin;
+    let mut signal_failed = false;
+    let mut cursors = cursors(plan);
+    initialize_metrics(plan, &cursors, &mut recorder);
+    let mut sequence_counts = Counts::default();
+    for cursor in &cursors {
+        if !plan.groups[&cursor.group].sequence.is_empty() {
+            sequence_counts.offered += cursor.total;
+        }
+    }
+    let end =
+        origin + Duration::from_millis(plan.phases.iter().map(|phase| phase.duration_ms).sum());
+    let mut stopping = setup_failed || interrupted;
+    let mut drain_end = if stopping {
+        Some(origin + Duration::from_millis(plan.drain_timeout_ms))
+    } else {
+        None
+    };
+    let mut active = BTreeMap::<u64, Active>::new();
+    let mut group_active = BTreeMap::<String, usize>::new();
+    let mut actor_active = BTreeSet::<String>::new();
+    let mut tasks = JoinSet::<TaskResult>::new();
+    let mut next_task = 0u64;
+    let mut capture_incomplete = interrupted;
+    // Groups whose catch-up has started an offer more than `CATCH_UP_LAG`
+    // behind schedule, kept until no offer is overdue. The pause made that
+    // burst, so the group's refusals in the meantime are attributed to the
+    // generator, not the target or the plan's sizing, even the few that would
+    // also have been refused on time. A group whose catch-up started nothing
+    // keeps `capacity` and `actor_busy`: the burst took none of its slots, and
+    // slots and actors belong to one group.
+    let mut catch_up_groups = BTreeSet::<String>::new();
+    loop {
+        let now = Instant::now();
+        let next = cursors
+            .iter()
+            .enumerate()
+            .filter(|(_, cursor)| cursor.next < cursor.total)
+            .min_by_key(|(_, cursor)| cursor.offset_ns())
+            .map(|(index, cursor)| (index, origin + Duration::from_nanos(cursor.offset_ns())));
+        if next.is_none_or(|(_, at)| at > now) {
+            catch_up_groups.clear();
+        }
+        // Every offer is due before the window end. Offers still pending at
+        // that point are dispatched or marked late at once, by their own
+        // start-lag allowance, before the drain begins.
+        if !stopping && now >= end && next.is_none() {
+            stopping = true;
+            drain_end = Some(now + Duration::from_millis(plan.drain_timeout_ms));
+        }
+        if stopping {
+            // Finish/abort active HTTP first. Future-offer bookkeeping cannot
+            // postpone the drain deadline or turn completed work into cancellation.
+            if active.is_empty() {
+                break;
+            }
+            if drain_end.is_some_and(|deadline| now >= deadline) {
+                capture_incomplete |=
+                    finish_drain(&mut tasks, &mut active, &mut recorder, &mut sequence_counts)
+                        .await?;
+                break;
+            }
+        }
+        let wake = if stopping {
+            drain_end.expect("drain deadline")
+        } else {
+            next.map_or(end, |(_, at)| at.min(end))
+        };
+        tokio::select! {
+            biased;
+            completion=tasks.join_next(),if !tasks.is_empty()=>{
+                let result = completion.expect("pending task").map_err(|_| "workload_task_failed")?;
+                let (mut request, outcome) = result.record(&mut active, &mut recorder, &mut sequence_counts);
+                if let Some(outcome) = outcome {
+                    let next_step = request.step + 1;
+                    let remaining = next_step < request.steps.len();
+                    if remaining && outcome.passed && !interrupted && !setup_failed {
+                        request.step = next_step;
+                        next_task += 1;
+                        spawn(&mut request, next_task, prepared, client, &mut recorder, &mut tasks, executor);
+                        active.insert(next_task, request);
+                        continue;
+                    }
+                    if remaining {
+                        recorder.unsent(&request, next_step, if interrupted || setup_failed { "run_cancelled" } else { "dependency_failed" });
+                    }
+                    if request.sequence.is_some() {
+                        if (interrupted || setup_failed) && remaining {
+                            sequence_counts.cancelled += 1;
+                        } else {
+                            sequence_counts.completed += 1;
+                            if outcome.passed { sequence_counts.passed += 1; } else { sequence_counts.failed += 1; }
+                        }
+                    }
+                }
+                *group_active.get_mut(&request.group).expect("group reservation") -= 1;
+                actor_active.remove(&request.actor);
+            },
+            result=&mut *signal,if !interrupted=>{
+                signal_failed|=result.is_err();
+                interrupted=true;capture_incomplete=true;stopping=true;
+                // An interrupt during the drain must not extend its deadline.
+                let deadline=Instant::now()+Duration::from_millis(plan.drain_timeout_ms);
+                drain_end=Some(drain_end.map_or(deadline,|current| current.min(deadline)));
+            },
+            // An offer that is already due needs no timer tick.
+            _ = async {
+                if wake > now {
+                    tokio::time::sleep_until(wake).await;
+                }
+            } => {
+                if stopping { continue; }
+                let Some((index, _)) = next else { continue };
+                let cursor = &mut cursors[index];
+                let mut request = arrival(plan, cursor, origin);
+                let group = &plan.groups[&request.group];
+                if group.interchangeable_actors
+                    && actor_active.contains(&request.actor)
+                    && let Some(free) = group.actors.iter().find(|actor| !actor_active.contains(*actor))
+                {
+                    request.actor = free.clone();
+                }
+                let now = Instant::now();
+                // The start-lag allowance is the only rule that skips an offer
+                // for lateness, including across phase boundaries and the
+                // window end. A due backlog is caught up within it, so a late
+                // timer tick costs no offer.
+                let expired = now > request.start_by;
+                let caught_up = catch_up_groups.contains(&request.group);
+                let reason = if expired {
+                    Some("scheduler_late")
+                } else if group_active.get(&request.group).copied().unwrap_or(0) >= plan.groups[&request.group].max_in_flight {
+                    Some(if caught_up { "scheduler_late" } else { "capacity" })
+                } else if actor_active.contains(&request.actor) {
+                    Some(if caught_up { "scheduler_late" } else { "actor_busy" })
+                } else {
+                    None
+                };
+                if let Some(reason) = reason {
+                    recorder.unsent(&request, 0, reason);
+                    if request.sequence.is_some() { sequence_counts.unsent += 1; }
+                } else {
+                    if now.saturating_duration_since(request.scheduled) > CATCH_UP_LAG {
+                        catch_up_groups.insert(request.group.clone());
+                    }
+                    if request.sequence.is_some() { sequence_counts.started += 1; }
+                    *group_active.entry(request.group.clone()).or_default() += 1;
+                    actor_active.insert(request.actor.clone());
+                    next_task += 1;
+                    spawn(&mut request, next_task, prepared, client, &mut recorder, &mut tasks, executor);
+                    active.insert(next_task, request);
+                }
+                cursor.next += 1;
+            }
+        }
+    }
+    // The measured window includes the drain. Final accounting and report
+    // generation must not change elapsed time or completed throughput.
+    let elapsed = origin.elapsed();
+    let remaining_reason = if setup_failed {
+        "setup_failed"
+    } else if interrupted {
+        "run_cancelled"
+    } else {
+        "scheduler_late"
+    };
+    for cursor in &mut cursors {
+        if !plan.groups[&cursor.group].sequence.is_empty() {
+            sequence_counts.unsent += cursor.total - cursor.next;
+        }
+        recorder.bulk_unsent(plan, cursor, remaining_reason);
+    }
+    Ok(Drive {
+        recorder,
+        sequence_counts,
+        elapsed,
+        interrupted,
+        signal_failed,
+        capture_incomplete,
+    })
+}
+
+/// One fixed-rate trial of a single prepared read for `workload capacity`.
+pub(crate) struct FixedRate<'a> {
+    pub operation: &'a str,
+    pub request: &'a RequestSpec,
+    pub prepared: &'a Arc<PreparedRequest>,
+    pub duration_ms: u64,
+    pub rate: u32,
+    /// Client slots; any free slot may take an arrival.
+    pub max_in_flight: usize,
+    pub timeout_ms: u64,
+    pub max_start_lag_ms: u64,
+}
+
+/// A fixed-rate trial's accounting, as `workload capacity` reports it.
+pub(crate) struct FixedRateRun {
+    pub offered: u64,
+    pub completed: u64,
+    pub passed: u64,
+    pub cancelled: u64,
+    pub unsent: u64,
+    /// Failure, cancellation and unsent reasons; passing attempts are omitted.
+    pub reasons: BTreeMap<String, u64>,
+    pub by_status: BTreeMap<u16, u64>,
+    pub no_status: u64,
+    pub latency: Histogram<u64>,
+    pub latency_max_us: u64,
+    pub success_latency: Histogram<u64>,
+    pub success_max_us: u64,
+    pub peak_in_flight: usize,
+    pub elapsed: Duration,
+    pub interrupted: bool,
+    pub signal_failed: bool,
+}
+
+/// Run one capacity trial on the workload engine, so both commands share one
+/// scheduler and one lateness rule.
+pub(crate) async fn fixed_rate(
+    trial: FixedRate<'_>,
+    client: &Client,
+    signal: &mut Signal,
+) -> Result<FixedRateRun, String> {
+    fixed_rate_with_executor(trial, client, signal, execute_http).await
+}
+
+async fn fixed_rate_with_executor(
+    trial: FixedRate<'_>,
+    client: &Client,
+    signal: &mut Signal,
+    executor: Executor,
+) -> Result<FixedRateRun, String> {
+    const GROUP: &str = "capacity";
+    let slots: Vec<String> = (0..trial.max_in_flight)
+        .map(|slot| format!("slot-{slot}"))
+        .collect();
+    let plan = Plan {
+        workload_version: 1,
+        actors: slots
+            .iter()
+            .map(|slot| (slot.clone(), Actor::default()))
+            .collect(),
+        requests: BTreeMap::from([(trial.operation.to_owned(), trial.request.clone())]),
+        groups: BTreeMap::from([(
+            GROUP.to_owned(),
+            Group {
+                actors: slots.clone(),
+                max_in_flight: trial.max_in_flight,
+                requests: vec![trial.operation.to_owned()],
+                sequence: Vec::new(),
+                interchangeable_actors: true,
+            },
+        )]),
+        phases: vec![Phase {
+            name: "trial".into(),
+            duration_ms: trial.duration_ms,
+            rates: BTreeMap::from([(GROUP.to_owned(), trial.rate)]),
+        }],
+        setup: Vec::new(),
+        max_in_flight: trial.max_in_flight,
+        timeout_ms: trial.timeout_ms,
+        max_start_lag_ms: trial.max_start_lag_ms,
+        drain_timeout_ms: trial.timeout_ms + FIXED_RATE_DRAIN_MARGIN_MS,
+        thresholds: Vec::new(),
+        evidence: EvidenceOptions {
+            max_records: 0,
+            max_bytes: 0,
+        },
+    };
+    validate(&plan)?;
+    let prepared: Prepared = slots
+        .iter()
+        .map(|slot| {
+            (
+                (slot.clone(), trial.operation.to_owned()),
+                trial.prepared.clone(),
+            )
+        })
+        .collect();
+    let engine = Engine {
+        plan: &plan,
+        prepared: &prepared,
+        client,
+        executor,
+    };
+    let recorder = Recorder::new(Instant::now(), ReportChecks::default(), &plan.evidence);
+    let run = drive(&engine, signal, recorder, false, false).await?;
+    let mut total = Metrics::new();
+    for metrics in run.recorder.metrics.values() {
+        total.merge(metrics);
+    }
+    let mut counts = total.counts;
+    counts.reasons.remove("passed");
+    Ok(FixedRateRun {
+        offered: counts.offered,
+        completed: counts.completed,
+        passed: counts.passed,
+        cancelled: counts.cancelled,
+        unsent: counts.unsent,
+        reasons: counts.reasons,
+        by_status: counts.by_status,
+        no_status: counts.no_status,
+        latency: total.latency,
+        latency_max_us: total.latency_max_us,
+        success_latency: total.success_latency,
+        success_max_us: total.success_max_us,
+        peak_in_flight: run.recorder.in_flight.peak.load(Relaxed),
+        elapsed: run.elapsed,
+        interrupted: run.interrupted,
+        signal_failed: run.signal_failed,
+    })
 }
 
 fn planned_requests(plan: &Plan) -> u64 {
@@ -1433,13 +1739,8 @@ mod tests {
         let group = plan.groups.get_mut("load").unwrap();
         group.requests = vec!["read".into(); 3];
         let origin = Instant::now();
-        let mut recorder = Recorder {
-            origin,
-            checks: ReportChecks::default(),
-            metrics: BTreeMap::new(),
-            capture: Capture::new(&EvidenceOptions::default()),
-            next_request: 0,
-        };
+        let mut recorder =
+            Recorder::new(origin, ReportChecks::default(), &EvidenceOptions::default());
         initialize_metrics(&plan, &cursors(&plan), &mut recorder);
         assert_eq!(
             recorder
@@ -1481,21 +1782,15 @@ mod tests {
         plan.requests.insert("third".into(), request);
         plan.groups.get_mut("load").unwrap().requests =
             vec!["read".into(), "second".into(), "third".into()];
-        plan.phases[0].duration_ms = 100_000;
-        plan.phases[0].rates.insert("load".into(), 10_000);
+        plan.phases[0].duration_ms = 500_000;
+        plan.phases[0].rates.insert("load".into(), MAX_RATE);
         plan.evidence = EvidenceOptions {
             max_records: 0,
             max_bytes: 0,
         };
         validate(&plan).unwrap();
         let origin = Instant::now();
-        let mut recorder = Recorder {
-            origin,
-            checks: ReportChecks::default(),
-            metrics: BTreeMap::new(),
-            capture: Capture::new(&plan.evidence),
-            next_request: 0,
-        };
+        let mut recorder = Recorder::new(origin, ReportChecks::default(), &plan.evidence);
         let mut cursors = cursors(&plan);
         initialize_metrics(&plan, &cursors, &mut recorder);
         assert_eq!(
@@ -1529,16 +1824,14 @@ mod tests {
             vec!["read".into(), "second".into(), "read".into()];
         plan.phases[0].duration_ms = 1000;
         let origin = Instant::now();
-        let mut recorder = Recorder {
+        let mut recorder = Recorder::new(
             origin,
-            checks: ReportChecks::default(),
-            metrics: BTreeMap::new(),
-            capture: Capture::new(&EvidenceOptions {
+            ReportChecks::default(),
+            &EvidenceOptions {
                 max_records: 3,
                 max_bytes: 4096,
-            }),
-            next_request: 0,
-        };
+            },
+        );
         let mut cursor = cursors(&plan).remove(0);
         cursor.next = 4;
         assert_eq!(recorder.bulk_unsent(&plan, &mut cursor, "run_cancelled"), 3);
@@ -1577,16 +1870,14 @@ mod tests {
             },
         ];
         let origin = Instant::now();
-        let mut recorder = Recorder {
+        let mut recorder = Recorder::new(
             origin,
-            checks: ReportChecks::default(),
-            metrics: BTreeMap::new(),
-            capture: Capture::new(&EvidenceOptions {
+            ReportChecks::default(),
+            &EvidenceOptions {
                 max_records: 1,
                 max_bytes: 4096,
-            }),
-            next_request: 0,
-        };
+            },
+        );
         let mut cursor = cursors(&plan).remove(0);
         cursor.next = 1;
         assert_eq!(recorder.bulk_unsent(&plan, &mut cursor, "run_cancelled"), 1);
@@ -1629,6 +1920,7 @@ mod tests {
                 max_in_flight: 1,
                 requests: vec!["read".into()],
                 sequence: vec![],
+                interchangeable_actors: false,
             },
         );
         assert_eq!(
@@ -1836,6 +2128,444 @@ mod tests {
         })
     }
 
+    fn instant_http(
+        _group: String,
+        _client: Client,
+        _request: Arc<PreparedRequest>,
+    ) -> ExecuteFuture {
+        Box::pin(async move {
+            Outcome {
+                passed: true,
+                status: Some(200),
+                reason: "passed",
+                response_complete: true,
+            }
+        })
+    }
+
+    /// Real time, not paused: late timer wake-ups and runtime pauses happen
+    /// here as they do in a run. Only the HTTP call is replaced. A host stall
+    /// longer than the allowance can still skip offers, so the test allows
+    /// three attempts. The removed supersede rule lost about a fifth of the
+    /// offers at this rate in every attempt.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn accepted_rate_ceiling_starts_every_offer_in_real_time() {
+        let mut value = minimal_value();
+        let actors: Vec<_> = (0..128).map(|index| format!("a{index}")).collect();
+        value["actors"] = actors
+            .iter()
+            .map(|name| (name.clone(), json!({})))
+            .collect();
+        value["groups"]["load"] = json!({"actors":actors,"max_in_flight":128,"requests":["read"]});
+        value["max_in_flight"] = json!(128);
+        value["phases"] = json!([{"name":"ceiling","duration_ms":1000,"rates":{"load":MAX_RATE}}]);
+        value["evidence"] = json!({"max_records":0,"max_bytes":0});
+        let mut attempts = Vec::new();
+        for _ in 0..3 {
+            let options = options(value.clone());
+            let path = options.plan.clone();
+            let report = run_with_executor(options, instant_http).await.unwrap();
+            std::fs::remove_file(path).unwrap();
+            let counts = report["counts"].clone();
+            assert_eq!(counts["offered"], u64::from(MAX_RATE), "{counts}");
+            if counts["started"] == counts["offered"] && counts["unsent"] == 0 {
+                if !attempts.is_empty() {
+                    // Only visible with --nocapture, as when checking it locally.
+                    eprintln!("the ceiling test passed after failed attempts: {attempts:?}");
+                }
+                return;
+            }
+            attempts.push(counts);
+        }
+        panic!("no attempt started every offer: {attempts:?}");
+    }
+
+    static SLOW_FIRST_ATTEMPTS: AtomicU64 = AtomicU64::new(0);
+
+    fn slow_first_http(
+        _group: String,
+        _client: Client,
+        _request: Arc<PreparedRequest>,
+    ) -> ExecuteFuture {
+        let slow = SLOW_FIRST_ATTEMPTS.fetch_add(1, Ordering::Relaxed) == 0;
+        Box::pin(async move {
+            tokio::time::sleep(Duration::from_millis(if slow { 250 } else { 10 })).await;
+            Outcome {
+                passed: true,
+                status: Some(200),
+                reason: "passed",
+                response_complete: true,
+            }
+        })
+    }
+
+    /// One capacity trial of `GET /ready` with two client slots and a 20 ms
+    /// allowance.
+    async fn ready_trial(
+        rate: u32,
+        duration_ms: u64,
+        timeout_ms: u64,
+        mut signal: Signal,
+        executor: Executor,
+    ) -> FixedRateRun {
+        let request: RequestSpec =
+            serde_json::from_value(json!({"method":"GET","path":"/ready"})).unwrap();
+        let prepared = Arc::new(
+            workload_http::prepare(
+                &Url::parse("http://preview.invalid/").unwrap(),
+                &Actor::default().bind(false).unwrap(),
+                &request,
+                std::path::Path::new("."),
+                false,
+            )
+            .unwrap(),
+        );
+        fixed_rate_with_executor(
+            FixedRate {
+                operation: "ready",
+                request: &request,
+                prepared: &prepared,
+                duration_ms,
+                rate,
+                max_in_flight: 2,
+                timeout_ms,
+                max_start_lag_ms: 20,
+            },
+            &workload_http::client(timeout_ms).unwrap(),
+            &mut signal,
+            executor,
+        )
+        .await
+        .unwrap()
+    }
+
+    fn no_interrupt() -> Signal {
+        Box::pin(std::future::pending())
+    }
+
+    fn interrupt_after(ms: u64) -> Signal {
+        Box::pin(async move {
+            tokio::time::sleep(Duration::from_millis(ms)).await;
+            Ok(())
+        })
+    }
+
+    fn stuck_http(
+        _group: String,
+        _client: Client,
+        _request: Arc<PreparedRequest>,
+    ) -> ExecuteFuture {
+        Box::pin(async move {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            Outcome {
+                passed: true,
+                status: Some(200),
+                reason: "passed",
+                response_complete: true,
+            }
+        })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn capacity_trials_run_on_the_workload_engine_with_interchangeable_slots() {
+        // Offers at 0, 100 and 200 ms. The first holds slot-0 until 250 ms, so
+        // round-robin would refuse the third; any free slot takes it instead.
+        let run = ready_trial(10, 300, 1000, no_interrupt(), slow_first_http).await;
+        assert_eq!(
+            (run.offered, run.completed, run.passed, run.unsent),
+            (3, 3, 3, 0)
+        );
+        assert_eq!((run.cancelled, run.no_status), (0, 0));
+        assert!(run.reasons.is_empty(), "{:?}", run.reasons);
+        assert_eq!(run.by_status, BTreeMap::from([(200, 3)]));
+        assert_eq!(run.success_latency.len(), 3);
+        assert_eq!(run.success_max_us, 250_000);
+        assert_eq!(run.latency_max_us, 250_000);
+        assert_eq!(run.peak_in_flight, 2);
+        assert_eq!(run.elapsed, Duration::from_millis(300));
+        assert!(!run.interrupted && !run.signal_failed);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn capacity_trial_interrupt_stops_admission_and_leaves_later_offers_unsent() {
+        // Offers every 100 ms take 10 ms each, so two finish before 150 ms.
+        let run = ready_trial(10, 1000, 1000, interrupt_after(150), fake_http).await;
+        assert_eq!(
+            (run.offered, run.completed, run.passed, run.cancelled),
+            (10, 2, 2, 0)
+        );
+        assert_eq!(run.unsent, 8);
+        assert_eq!(run.reasons, BTreeMap::from([("run_cancelled".into(), 8)]));
+        assert!(run.interrupted && !run.signal_failed);
+        assert_eq!(run.elapsed, Duration::from_millis(150));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn capacity_trial_without_an_interrupt_handler_sends_nothing() {
+        let signal: Signal = Box::pin(async { Err(std::io::Error::other("no handler")) });
+        let run = ready_trial(10, 1000, 1000, signal, fake_http).await;
+        assert_eq!((run.offered, run.completed, run.unsent), (10, 0, 10));
+        assert!(run.interrupted && run.signal_failed);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn capacity_drain_cancels_at_its_bound_and_an_interrupt_cannot_extend_it() {
+        // One offer at 0 ms that never answers. The window ends at 100 ms and
+        // the drain bound, a 50 ms timeout plus the margin, at 1,150 ms. An
+        // interrupt at 500 ms would otherwise restart it and end at 1,550 ms.
+        for interrupt in [None, Some(500)] {
+            let signal = interrupt.map_or_else(no_interrupt, interrupt_after);
+            let run = ready_trial(10, 100, 50, signal, stuck_http).await;
+            assert_eq!(
+                (run.offered, run.completed, run.cancelled, run.unsent),
+                (1, 0, 1, 0),
+                "{interrupt:?}"
+            );
+            assert_eq!(run.elapsed, Duration::from_millis(1150), "{interrupt:?}");
+            assert_eq!(run.interrupted, interrupt.is_some());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_late_tick_starts_every_offer_still_within_the_allowance() {
+        // The removed supersede rule skipped every due offer except the newest,
+        // so one 10 ms pause at 1,000/s lost nine offers. Past the default
+        // 20 ms allowance, offers are still skipped.
+        let mut value = minimal_value();
+        let actors: Vec<_> = (0..64).map(|index| format!("a{index}")).collect();
+        value["actors"] = actors
+            .iter()
+            .map(|name| (name.clone(), json!({})))
+            .collect();
+        value["groups"]["load"] = json!({"actors":actors,"max_in_flight":64,"requests":["read"]});
+        value["max_in_flight"] = json!(64);
+        value["phases"] = json!([{"name":"late_tick","duration_ms":100,"rates":{"load":1000}}]);
+        for (pause_ms, late) in [(10, 0), (30, 9)] {
+            let options = options(value.clone());
+            let path = options.plan.clone();
+            let handle = tokio::spawn(run_with_executor(options, fake_http));
+            tokio::task::yield_now().await;
+            tokio::time::advance(Duration::from_millis(pause_ms)).await;
+            let report = handle.await.unwrap().unwrap();
+            std::fs::remove_file(path).unwrap();
+            let counts = &report["counts"];
+            assert_eq!(counts["offered"], 100, "{counts}");
+            assert_eq!(counts["started"], 100 - late, "{counts}");
+            assert_eq!(counts["unsent"], late, "{counts}");
+            assert_eq!(
+                counts["reasons"]["scheduler_late"].as_u64().unwrap_or(0),
+                late,
+                "{counts}"
+            );
+        }
+    }
+
+    /// Spawn a run, let it reach its timers, then stop its clock for `pause`.
+    /// A zero `settle` yields once, so only the offer at 0 ms is dispatched
+    /// before the pause; otherwise every offer due before `settle` is
+    /// dispatched on time first.
+    async fn run_with_pause(value: &Value, settle: Duration, pause: Duration) -> Value {
+        let options = options(value.clone());
+        let path = options.plan.clone();
+        let handle = tokio::spawn(run_with_executor(options, fake_http));
+        if settle.is_zero() {
+            tokio::task::yield_now().await;
+        } else {
+            tokio::time::sleep(settle).await;
+        }
+        tokio::time::advance(pause).await;
+        let report = handle.await.unwrap().unwrap();
+        std::fs::remove_file(path).unwrap();
+        report
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn refusals_during_catch_up_are_scheduler_late_and_on_time_refusals_stay_capacity() {
+        // Four slots, each held for 1,000 ms, so no slot frees in the window.
+        let mut value = minimal_value();
+        let actors: Vec<_> = (0..4).map(|index| format!("a{index}")).collect();
+        value["actors"] = actors
+            .iter()
+            .map(|name| (name.clone(), json!({})))
+            .collect();
+        value["groups"] = json!({"slow":{"actors":actors,"max_in_flight":4,"requests":["read"]}});
+        value["max_in_flight"] = json!(4);
+        value["max_start_lag_ms"] = json!(200);
+        value["drain_timeout_ms"] = json!(2000);
+        value["phases"] = json!([{"name":"catch_up","duration_ms":300,"rates":{"slow":1000}}]);
+        let ms = Duration::from_millis;
+        // 1. A 150 ms pause after the first offer: offers 1-3 start up to
+        //    149 ms late and take the free slots, so 4-150 are refused because
+        //    of the pause, including the newest ones whose own lag is under
+        //    5 ms. Offers 151-299 are refused on time.
+        // 2. No pause: every refusal is on time.
+        // 3. The slots fill on time, then the same pause: the catch-up starts
+        //    nothing, so its refusals would have happened on time too.
+        for (case, settle, pause, late, capacity, max_lag_ms) in [
+            (1, ms(0), ms(150), 147, 149, 149.0),
+            (2, ms(0), ms(0), 0, 296, 0.0),
+            (3, Duration::from_micros(3500), ms(150), 0, 296, 0.0),
+        ] {
+            let report = run_with_pause(&value, settle, pause).await;
+            let counts = &report["counts"];
+            let reason = |name: &str| counts["reasons"][name].as_u64().unwrap_or(0);
+            // The slots stay full on time too, so the target is judged.
+            assert_eq!(report["verdict"], "fail", "case {case}");
+            assert_eq!(
+                (counts["offered"].as_u64(), counts["started"].as_u64()),
+                (Some(300), Some(4)),
+                "case {case}: {counts}"
+            );
+            assert_eq!(
+                (
+                    reason("scheduler_late"),
+                    reason("capacity"),
+                    reason("actor_busy")
+                ),
+                (late, capacity, 0),
+                "case {case}: {counts}"
+            );
+            let lag = report["metrics"]["start_lag"]["max_ms"].as_f64().unwrap();
+            assert!(
+                (max_lag_ms..=max_lag_ms + 1.0).contains(&lag),
+                "case {case}: {lag}"
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_actor_refusal_during_catch_up_is_scheduler_late() {
+        // Four actors in turn and four slots, each request held 1,000 ms, one
+        // offer every 10 ms. After a 150 ms pause, offers 1-5 are past the
+        // 100 ms allowance, and offers 6, 7 and 9 start late on free actors.
+        // Offer 8 finds its actor busy (a0, held by offer 0) with a slot
+        // still free, and offers 10-15 find no slot. Offers 16-59 come on time.
+        let mut value = minimal_value();
+        let actors: Vec<_> = (0..4).map(|index| format!("a{index}")).collect();
+        value["actors"] = actors
+            .iter()
+            .map(|name| (name.clone(), json!({})))
+            .collect();
+        value["groups"] = json!({"slow":{"actors":actors,"max_in_flight":4,"requests":["read"]}});
+        value["max_in_flight"] = json!(4);
+        value["max_start_lag_ms"] = json!(100);
+        value["drain_timeout_ms"] = json!(2000);
+        value["phases"] = json!([{"name":"actors","duration_ms":600,"rates":{"slow":100}}]);
+        let report =
+            run_with_pause(&value, Duration::from_millis(5), Duration::from_millis(150)).await;
+        let counts = &report["counts"];
+        let reason = |name: &str| counts["reasons"][name].as_u64().unwrap_or(0);
+        assert_eq!(
+            (counts["offered"].as_u64(), counts["started"].as_u64()),
+            (Some(60), Some(4)),
+            "{counts}"
+        );
+        assert_eq!(
+            (
+                reason("scheduler_late"),
+                reason("capacity"),
+                reason("actor_busy")
+            ),
+            (12, 44, 0),
+            "{counts}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_generator_leaves_the_run_inconclusive_not_failed() {
+        // Two slots and a target that answers in 1 ms, one offer every 20 ms.
+        // A 150 ms pause after the first offer makes offers 1-7 overdue:
+        // offers 1 and 2 take the free slots, and 3-7 are refused only
+        // because the catch-up burst took them. Every later offer finds a
+        // free slot, so the target never refused or failed anything.
+        let mut value = minimal_value();
+        value["actors"] = json!({"c0":{},"c1":{}});
+        value["groups"] =
+            json!({"canary":{"actors":["c0","c1"],"max_in_flight":2,"requests":["read"]}});
+        value["max_in_flight"] = json!(2);
+        value["max_start_lag_ms"] = json!(200);
+        value["phases"] = json!([{"name":"stall","duration_ms":300,"rates":{"canary":50}}]);
+        let report = run_with_pause(&value, Duration::ZERO, Duration::from_millis(150)).await;
+        let counts = &report["counts"];
+        assert_eq!(
+            (
+                counts["offered"].as_u64(),
+                counts["started"].as_u64(),
+                counts["failed"].as_u64()
+            ),
+            (Some(15), Some(10), Some(0)),
+            "{counts}"
+        );
+        assert_eq!(counts["reasons"]["scheduler_late"], 5, "{counts}");
+        assert_eq!(counts["reasons"].get("capacity"), None, "{counts}");
+        assert_eq!(counts["reasons"].get("actor_busy"), None, "{counts}");
+        assert_eq!(report["passed"], false);
+        assert_eq!(report["verdict"], "inconclusive");
+        assert_eq!(report["generator"]["scheduler_late_unsent"], 5);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_catch_up_in_one_group_does_not_relabel_refusals_in_another() {
+        // Both groups offer every 10 ms. The slow group's four slots fill on
+        // time and stay held; the canary answers in 1 ms. After a 150 ms
+        // pause the canary starts its 15 overdue offers, which cannot take the
+        // slow group's reserved slots, so the slow group's refusals stay
+        // capacity.
+        let mut value = minimal_value();
+        let slow: Vec<_> = (0..4).map(|index| format!("s{index}")).collect();
+        let canary: Vec<_> = (0..16).map(|index| format!("c{index}")).collect();
+        value["actors"] = slow
+            .iter()
+            .chain(&canary)
+            .map(|name| (name.clone(), json!({})))
+            .collect();
+        value["groups"] = json!({"slow":{"actors":slow,"max_in_flight":4,"requests":["read"]},
+            "canary":{"actors":canary,"max_in_flight":16,"requests":["read"]}});
+        value["max_in_flight"] = json!(20);
+        value["max_start_lag_ms"] = json!(200);
+        value["drain_timeout_ms"] = json!(2000);
+        value["phases"] =
+            json!([{"name":"two_groups","duration_ms":300,"rates":{"slow":100,"canary":100}}]);
+        let report = run_with_pause(
+            &value,
+            Duration::from_millis(45),
+            Duration::from_millis(150),
+        )
+        .await;
+        let counts = &report["counts"];
+        assert_eq!(
+            (counts["offered"].as_u64(), counts["started"].as_u64()),
+            (Some(60), Some(34)),
+            "{counts}"
+        );
+        assert_eq!(counts["reasons"]["capacity"], 26, "{counts}");
+        assert_eq!(counts["reasons"].get("scheduler_late"), None, "{counts}");
+        let lag = report["metrics"]["start_lag"]["max_ms"].as_f64().unwrap();
+        assert!((145.0..=146.0).contains(&lag), "{lag}");
+    }
+
+    #[test]
+    fn rates_above_the_accepted_ceiling_are_rejected() {
+        let mut plan = plan();
+        plan.phases[0].rates.insert("load".into(), MAX_RATE);
+        validate(&plan).unwrap();
+        plan.phases[0].rates.insert("load".into(), MAX_RATE + 1);
+        assert_eq!(validate(&plan).unwrap_err(), "workload_rate_limit");
+    }
+
+    #[test]
+    fn the_start_lag_allowance_is_one_to_sixty_thousand_ms() {
+        let mut plan = plan();
+        for (allowance, accepted) in [(0, false), (1, true), (60_000, true), (60_001, false)] {
+            plan.max_start_lag_ms = allowance;
+            assert_eq!(
+                validate(&plan).err(),
+                (!accepted).then(|| "workload_configuration_limit".to_owned()),
+                "{allowance}"
+            );
+        }
+    }
+
     fn minimal_value() -> Value {
         json!({"workload_version":1,"actors":{"a":{}},"requests":{"read":{"method":"GET","path":"/synthetic"}},
             "groups":{"load":{"actors":["a"],"max_in_flight":1,"requests":["read"]}},
@@ -2011,52 +2741,69 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn timer_waking_at_phase_end_cannot_dispatch_its_last_offer() {
-        for with_next_phase in [false, true] {
-            let mut value = minimal_value();
-            value["phases"] = json!([
-                {"name":"idle","duration_ms":10,"rates":{}},
-                {"name":"expiring","duration_ms":10,"rates":{"load":1}}
-            ]);
-            if with_next_phase {
-                value["phases"]
-                    .as_array_mut()
-                    .unwrap()
-                    .push(json!({"name":"next","duration_ms":100,"rates":{"load":1}}));
-            }
-            value["max_start_lag_ms"] = json!(100);
-            let options = options(value);
-            let path = options.plan.clone();
-            // Register the 10 ms offer timer, then wake it exactly at 20 ms.
-            // There is no later offer in that phase, and its lag is allowed.
-            let (report, ()) = tokio::join!(
-                biased;
-                run_with_executor(options, fake_http),
-                tokio::time::advance(Duration::from_millis(20)),
-            );
-            let report = report.unwrap();
-            std::fs::remove_file(path).unwrap();
+    async fn phase_end_does_not_shorten_the_start_lag_allowance() {
+        for (allowance_ms, starts) in [(100, true), (10, true), (9, false)] {
+            for with_next_phase in [false, true] {
+                let mut value = minimal_value();
+                value["actors"] = json!({"a":{},"b":{}});
+                value["max_in_flight"] = json!(2);
+                value["groups"]["other"] =
+                    json!({"actors":["b"],"max_in_flight":1,"requests":["read"]});
+                value["phases"] = json!([
+                    {"name":"idle","duration_ms":10,"rates":{}},
+                    {"name":"expiring","duration_ms":10,"rates":{"load":1}}
+                ]);
+                if with_next_phase {
+                    value["phases"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!({"name":"next","duration_ms":100,"rates":{"other":1}}));
+                }
+                value["max_start_lag_ms"] = json!(allowance_ms);
+                let options = options(value);
+                let path = options.plan.clone();
+                // Register the 10 ms offer timer, then wake it at 20 ms, the
+                // end of its phase. Only its 10 ms start lag can make it late.
+                let (report, ()) = tokio::join!(
+                    biased;
+                    run_with_executor(options, fake_http),
+                    tokio::time::advance(Duration::from_millis(20)),
+                );
+                let report = report.unwrap();
+                std::fs::remove_file(path).unwrap();
 
-            assert_eq!(
-                report["counts"]["offered"],
-                if with_next_phase { 2 } else { 1 }
-            );
-            assert_eq!(report["counts"]["started"], u64::from(with_next_phase));
-            assert_eq!(report["counts"]["completed"], u64::from(with_next_phase));
-            assert_eq!(report["counts"]["unsent"], 1);
-            let records = report["evidence"]["records"].as_array().unwrap();
-            let expired = &records[0];
-            assert_eq!(expired["phase"], "expiring");
-            assert_eq!(expired["scheduled_ms"], 10.0);
-            assert!(expired["started_ms"].is_null());
-            assert_eq!(expired["reason"], "scheduler_late");
-            // Nothing the target answered failed; with no starts at all the
-            // target was never judged.
-            assert_eq!(report["verdict"], "inconclusive");
-            if with_next_phase {
-                assert_eq!(records[1]["phase"], "next");
-                assert_eq!(records[1]["scheduled_ms"], 20.0);
-                assert_eq!(records[1]["outcome"], "passed");
+                let offered = 1 + u64::from(with_next_phase);
+                let started = u64::from(starts) + u64::from(with_next_phase);
+                assert_eq!(report["counts"]["offered"], offered);
+                assert_eq!(report["counts"]["started"], started);
+                assert_eq!(report["counts"]["completed"], started);
+                assert_eq!(report["counts"]["unsent"], offered - started);
+                // Nothing the target answered failed: a run that lost its
+                // offer to the generator is inconclusive, not failed.
+                assert_eq!(
+                    report["verdict"],
+                    if starts { "pass" } else { "inconclusive" }
+                );
+                let records = report["evidence"]["records"].as_array().unwrap();
+                let record = |phase: &str| {
+                    records
+                        .iter()
+                        .find(|record| record["phase"] == phase)
+                        .unwrap()
+                };
+                let late = record("expiring");
+                assert_eq!(late["scheduled_ms"], 10.0);
+                if starts {
+                    assert_eq!(late["started_ms"], 20.0);
+                    assert_eq!(late["outcome"], "passed");
+                } else {
+                    assert!(late["started_ms"].is_null());
+                    assert_eq!(late["reason"], "scheduler_late");
+                }
+                if with_next_phase {
+                    assert_eq!(record("next")["scheduled_ms"], 20.0);
+                    assert_eq!(record("next")["outcome"], "passed");
+                }
             }
         }
     }
@@ -2237,7 +2984,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn expired_slots_are_unsent_without_a_catch_up_burst() {
+    async fn offers_older_than_the_allowance_are_unsent_after_a_pause() {
         let options = options(minimal_value());
         let path = options.plan.clone();
         let handle = tokio::spawn(run_with_executor(options, fake_http));
@@ -2327,7 +3074,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn first_worker_poll_at_phase_end_leaves_the_sequence_unsent() {
+    async fn first_worker_poll_after_the_lag_allowance_leaves_the_sequence_unsent() {
         let mut value = minimal_value();
         value["groups"]["load"] = json!({"actors":["a"], "max_in_flight":1,
             "sequence":[{"request":"read"},{"request":"read"}]});
@@ -2338,13 +3085,7 @@ mod tests {
         std::fs::remove_file(options.plan).unwrap();
         let origin = Instant::now();
         let cursors = cursors(&plan);
-        let mut recorder = Recorder {
-            origin,
-            checks: ReportChecks::default(),
-            metrics: BTreeMap::new(),
-            capture: Capture::new(&plan.evidence),
-            next_request: 0,
-        };
+        let mut recorder = Recorder::new(origin, ReportChecks::default(), &plan.evidence);
         initialize_metrics(&plan, &cursors, &mut recorder);
         let mut request = arrival(&plan, &cursors[0], origin);
         let mut tasks = JoinSet::new();
@@ -2357,8 +3098,9 @@ mod tests {
             &mut tasks,
             |_, _, _| panic!("expired arrival invoked the HTTP executor"),
         );
-        // The current-thread runtime cannot poll the spawned task until we yield.
-        tokio::time::advance(Duration::from_millis(10)).await;
+        // The current-thread runtime cannot poll the spawned task until we
+        // yield. The first poll comes 1 ms after the 20 ms default allowance.
+        tokio::time::advance(Duration::from_millis(21)).await;
         let result = tasks.join_next().await.unwrap().unwrap();
         let mut active = BTreeMap::from([(1, request)]);
         let mut sequences = Counts {
@@ -2395,13 +3137,8 @@ mod tests {
         let plan = plan();
         let origin = Instant::now();
         let cursor = cursors(&plan).remove(0);
-        let mut recorder = Recorder {
-            origin,
-            checks: ReportChecks::default(),
-            metrics: BTreeMap::new(),
-            capture: Capture::new(&EvidenceOptions::default()),
-            next_request: 0,
-        };
+        let mut recorder =
+            Recorder::new(origin, ReportChecks::default(), &EvidenceOptions::default());
         let mut request = arrival(&plan, &cursor, origin);
         recorder.series("read", "load", "normal").counts.offered = 1;
         recorder.start(&mut request);
@@ -2455,13 +3192,8 @@ mod tests {
         ];
         let origin = Instant::now();
         let cursor = cursors(&plan).remove(0);
-        let mut recorder = Recorder {
-            origin,
-            checks: ReportChecks::default(),
-            metrics: BTreeMap::new(),
-            capture: Capture::new(&EvidenceOptions::default()),
-            next_request: 0,
-        };
+        let mut recorder =
+            Recorder::new(origin, ReportChecks::default(), &EvidenceOptions::default());
         recorder.series("read", "load", "normal").counts.offered = 4;
         let mut active = BTreeMap::new();
         for id in 1..=2 {
@@ -2531,13 +3263,8 @@ mod tests {
         ];
         let origin = Instant::now();
         let cursor = cursors(&plan).remove(0);
-        let mut recorder = Recorder {
-            origin,
-            checks: ReportChecks::default(),
-            metrics: BTreeMap::new(),
-            capture: Capture::new(&EvidenceOptions::default()),
-            next_request: 0,
-        };
+        let mut recorder =
+            Recorder::new(origin, ReportChecks::default(), &EvidenceOptions::default());
         recorder.series("read", "load", "normal").counts.offered = 2;
         let mut request = arrival(&plan, &cursor, origin);
         recorder.start(&mut request);
