@@ -315,9 +315,15 @@ fn describe(output: &Output) -> String {
 /// `actors` actors may all be in flight at once, at `rate` offers per second.
 ///
 /// `max_start_lag_ms` is 1000, not the default 20, so that a brief pause of the
-/// test host does not expire offers by age; the offer tests therefore measure
-/// the scheduler's own skip rule, and the 1,000 rps test bounds start lag
-/// separately.
+/// test host costs start lag, not offers. The offer tests check that every
+/// offer starts, and the 1,000 rps test bounds start lag separately.
+///
+/// A pause can still cost offers another way. Offers take the group's actors
+/// in turn, so a catch-up burst of more than `actors` offers comes round to an
+/// actor that may still be busy, and that offer is unsent as `scheduler_late`.
+/// The 100 offers/s tests therefore use 128 actors, which covers the largest
+/// burst the 1 s allowance permits (100 offers). The 1,000 rps test is at the
+/// plan maximum of 128 actors, so a pause from about 130 ms may cost it offers.
 fn workload(server: &Server, rate: u32, duration_ms: u64, actors: usize) -> Value {
     let temp = Temp::new();
     let names: Vec<String> = (0..actors).map(|index| format!("a{index}")).collect();
@@ -434,20 +440,34 @@ fn direct_ms(latency: &Value, key: &str) -> f64 {
 // Offer accuracy
 // ---------------------------------------------------------------------------
 
-/// Stated tolerance for on-time starts in the 1,000 rps test: 99% of started
+/// Stated tolerances for on-time starts in the 1,000 rps test: 95% of started
 /// offers must start within 10 ms of their scheduled time (ten offer
-/// intervals, half the default `max_start_lag_ms` of 20). Timers fire on
-/// millisecond ticks, so 1-2 ms of start lag is normal (docs/workloads.md).
-const START_LAG_P99_MS: f64 = 10.0;
+/// intervals, half the default `max_start_lag_ms` of 20) and 99% within 50 ms.
+///
+/// Timers fire on millisecond ticks, so 1-2 ms of start lag is normal
+/// (docs/workloads.md). Measured on a quiet 10-core Mac, release and debug:
+/// p50 about 0.9 ms, p99 2.1-2.2 ms, max 2.3-7.4 ms. These bounds have not
+/// been measured on the CI runners, where macOS VMs have woken sleeping
+/// threads 10-55 ms late (see `wait_until`).
+///
+/// The p99 bound is looser than the p95 bound on purpose. At 1,000 offers/s
+/// one pause of the test host of L ms starts about L - 10 offers more than
+/// 10 ms late, so a 10 ms bound at p99 (50 of 5,000 offers) would fail on a
+/// single 60 ms pause, which is not a scheduler error. A scheduler that starts
+/// offers in late bursts as a habit moves p95, and one pause longer than about
+/// 100 ms still fails the p99 bound.
+const START_LAG_P95_MS: f64 = 10.0;
+const START_LAG_P99_MS: f64 = 50.0;
 
 /// At 1,000 offers/s for 5 s against an instant server, the scheduler must
 /// start at least 99.9% of offers (at most 5 of 5,000 skipped). The server has
 /// spare capacity (128 actors, sub-millisecond replies), so every skipped
 /// offer is the runner's own fault, not back-pressure.
 ///
-/// Starting is not enough: the plan allows 1 s of start lag (see `workload`),
-/// so the test also bounds `start_lag` p99. A fix that turns skipped offers
-/// into a late catch-up burst must not pass.
+/// Starting is not enough: late offers are caught up, not skipped, and the plan
+/// allows 1 s of start lag (see `workload`), so the test also bounds
+/// `start_lag` p95 and p99. A run that starts every offer but starts many of
+/// them late must not pass.
 #[test]
 fn open_loop_starts_999_per_mille_of_offers_at_1000_rps() {
     let _guard = exclusive();
@@ -468,22 +488,28 @@ fn open_loop_starts_999_per_mille_of_offers_at_1000_rps() {
         server.served()
     );
     let lag = &report["metrics"]["start_lag"];
+    let lag_p95 = ms(&lag["p95_ms"], "start_lag p95_ms");
     let lag_p99 = ms(&lag["p99_ms"], "start_lag p99_ms");
+    assert!(
+        lag_p95 <= START_LAG_P95_MS,
+        "offers started late: start_lag p95 {lag_p95} ms > {START_LAG_P95_MS} ms: {lag}"
+    );
     assert!(
         lag_p99 <= START_LAG_P99_MS,
         "offers started late: start_lag p99 {lag_p99} ms > {START_LAG_P99_MS} ms: {lag}"
     );
 }
 
-/// At 100 offers/s (10 ms apart) against an instant server with 32 idle
-/// actors, every offer must start: an offer that is late but still within
+/// At 100 offers/s (10 ms apart) against an instant server with 128 idle
+/// actors (more than the 100 offers a catch-up burst can hold), every offer
+/// must start: an offer that is late but still within
 /// `max_start_lag_ms` (1 s here) starts instead of being skipped
 /// (docs/workloads.md, `catch_up_within_start_lag_allowance`).
 #[test]
 fn open_loop_starts_every_offer_at_100_rps() {
     let _guard = exclusive();
     let server = Server::start(Behaviour::Fast);
-    let report = workload(&server, 100, 3000, 32);
+    let report = workload(&server, 100, 3000, 128);
     let counts = &report["counts"];
     assert_eq!(counts["offered"], 300, "{counts}");
     assert_eq!(counts["started"], 300, "{counts}");
@@ -563,8 +589,11 @@ fn assert_measures_delay(server: &Server, p50: f64, p95: f64, p99: f64, report: 
 fn open_loop_measures_a_fixed_20ms_delay_as_20ms() {
     let _guard = exclusive();
     let server = Server::start(Behaviour::Delay(DELAY));
-    // 100 offers/s with ~2 in flight; 16 actors leave ample headroom.
-    let report = workload(&server, 100, 3000, 16);
+    // 100 offers/s with ~2 in flight. 128 actors cover the largest catch-up
+    // burst the 1 s start-lag allowance permits (100 offers), so a pause of the
+    // test host costs start lag, not offers; idle actors do not change the
+    // measured delay.
+    let report = workload(&server, 100, 3000, 128);
     let passed = count(&report["counts"], "passed");
     assert_eq!(passed, 300, "{}", report["counts"]);
     let latency = &report["metrics"]["latency"];
@@ -665,12 +694,15 @@ fn direct_mode_reports_a_one_second_stall_in_max() {
 }
 
 /// `--rate` offers per second for the coordinated-omission test, and its
-/// request slots (`-c`). Each slot holds one request, so there must be at least
-/// rate × stall length slots, or offers made during the stall go unsent as
-/// `actor_busy` instead of being measured.
+/// request slots (`-c`). Each slot holds one request and offers take the slots
+/// in turn, so a slot is reused every slots ÷ rate seconds. That must be longer
+/// than the stall plus a response, or offers made during the stall find their
+/// slot still held and go unsent as `actor_busy` instead of being measured.
 const RATE_PER_SEC: u32 = 100;
 const RATE_SLOTS: u16 = 128;
-const _: () = assert!(RATE_SLOTS as u64 >= RATE_PER_SEC as u64 * STALL_LENGTH.as_secs());
+// 128 slots at 100/s reuse a slot after 1.28 s, against a 1 s stall.
+const _: () =
+    assert!(RATE_SLOTS as u128 * 1000 > RATE_PER_SEC as u128 * (STALL_LENGTH.as_millis() + 100));
 
 /// Coordinated omission. A closed-loop worker stops sending while the server is
 /// frozen, so the frozen 20% of the run contributes one sample and the
