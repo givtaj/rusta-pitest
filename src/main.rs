@@ -391,4 +391,16 @@ mod tests {
             ExitCode::SUCCESS
         );
     }
+
+    #[test]
+    fn printed_inconclusive_reports_exit_3() {
+        let report = json!({"kind": "workload", "passed": false, "verdict": "inconclusive"});
+        let mut out = Vec::new();
+        assert_eq!(
+            finish_json_report(&report, None, &mut out, true).unwrap(),
+            ExitCode::from(EXIT_INCONCLUSIVE)
+        );
+        let printed: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(printed, report);
+    }
 }

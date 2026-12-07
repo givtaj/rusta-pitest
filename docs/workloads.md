@@ -435,8 +435,9 @@ interruption cannot be allowed by a rate threshold.
 
 ### Generator limits and inconclusive runs
 
-An offer the runner could not start within its schedule is unsent with the
-reason `scheduler_late`. That loss describes the load generator on this
+An offer the runner could not start on schedule is unsent with the reason
+`scheduler_late`. That includes offers still waiting when their phase or
+arrival window closed. A late offer describes the load generator on this
 machine, not the target. Executed workload and capacity reports carry a
 top-level `verdict` beside `passed`:
 
@@ -447,20 +448,32 @@ top-level `verdict` beside `passed`:
 | `inconclusive` | `false` | `3` | Only `scheduler_late` losses kept the run from passing. The target was not judged. |
 | `preview` | `null` | `0` | Nothing was sent. |
 
+A report that cannot be saved with `--output` still exits `1`, whatever its
+verdict. The top-level `verdict` is separate from `check_verdict.verdict`,
+which `--report-check` adds and which keeps its own values. Scripts that treat
+any nonzero exit as a failure need no change. Scripts that test for exit code
+`1` exactly should also handle `3`.
+
 A workload run is `inconclusive` when it lost offers to `scheduler_late` and
-it would pass if those offers had never been planned. Every offer that was sent
-must still meet the strict default and every threshold. A threshold that lacks
-samples only because offers were lost does not fail the target. Any target
-failure, such as a failed attempt, an unsent `capacity` offer, or an exceeded
-latency maximum, makes the run `fail` even when the generator also lost
-offers. Interrupted, cancelled, and setup-failed runs still `fail`.
+the offers that were sent meet the strict default and every threshold, judged
+as if the lost offers had never been planned. A run in which every offer was
+late is also `inconclusive`. A threshold whose maximum is exceeded on the sent
+offers fails the target, however few samples it rests on. A threshold that is
+short of `min_samples` is missing evidence only when its samples plus the late
+offers in its scope reach `min_samples`; otherwise it fails, as it would
+without generator losses. An `unsent_rate` threshold exceeded only because of
+late offers does not fail the target. Any other target failure makes the run
+`fail` even when the generator also lost offers: a failed attempt, an unsent
+`capacity` or `actor_busy` offer, or an exceeded latency maximum, including
+`start_lag_p95_ms` and `scheduled_p95_ms`. Interrupted, cancelled, and
+setup-failed runs still `fail`.
 
 Workload reports also include `generator.limited` and
 `generator.scheduler_late_unsent`. A run that passes because an `unsent_rate`
 threshold allowed the losses keeps `verdict: pass` and still reports them
 there. An inconclusive result usually means the requested rate is above what
-this machine can schedule. Lower the rate, raise `max_start_lag_ms`, or run
-from a less loaded machine, then repeat.
+this machine can schedule. Lower the rate or run from a less loaded machine,
+then repeat.
 
 The `run_id` identifies a report. `wall_anchor_unix_ms` associates measured
 offset zero with wall time for external correlation; durations and evidence
@@ -584,10 +597,12 @@ interrupted report when `--output` is set.
 
 A trial passes when every offer completes successfully and, if set,
 successful-request p95 latency is at or below `max_success_p95_ms`. Each
-trial reports a `verdict`. A trial is `inconclusive` when its only losses
-were `scheduler_late` offers and every request it sent passed, including
-the latency gate when anything was sent. Otherwise a trial that did not
-pass is `fail`.
+trial reports a `verdict` and a `generator` object with `limited` and
+`scheduler_late_unsent`. A trial is `inconclusive` when its only losses were
+`scheduler_late` offers and every request it sent passed, including the
+latency gate when anything was sent. Latency measured on sent requests is
+target evidence, so a trial that misses the latency gate fails even if the
+generator also lost offers. Otherwise a trial that did not pass is `fail`.
 
 Each sequence stops its search at the first failed trial or its configured
 ceiling. An inconclusive trial never stops the search: its level is added to
@@ -595,25 +610,38 @@ ceiling. An inconclusive trial never stops the search: its level is added to
 sequence then runs two confirmations at its last passing search level, if
 one exists. A failed confirmation leaves that sequence without a repeatedly
 passing level. An inconclusive confirmation also leaves it unconfirmed, and
-adds the level to `generator_limited_levels`. The sustained and burst
-sequences search independently.
+adds the level to `generator_limited_levels`. That list is in ascending order
+and covers search and confirmation trials; each trial's `attempt` and
+`verdict` show which. The sustained and burst sequences search independently.
 
-Each sequence reports a `verdict`. It is `pass` when a level repeats. It is
-`fail` when a confirmation failed, when a search trial failed before any
-level passed, or when the run was interrupted. Otherwise, when generator
-losses left it unconfirmed, it is `inconclusive`. The report's top-level
-`verdict` is `fail` if either sequence failed, `inconclusive` if either is
-inconclusive, and `pass` otherwise. Execution exits zero when both sequences
-establish a repeatedly passing level and the report is saved successfully if
-requested. It exits `3` when the top-level verdict is `inconclusive`, and `1`
-for any other failure.
+Each sequence reports a `verdict` and whether it was `interrupted`. It is
+`pass` when a level repeats. It is `fail` when a confirmation failed, when a
+search trial failed before any level passed, or when that sequence was cut
+short or skipped because the run was interrupted. Otherwise, when generator
+losses left it unconfirmed, it is `inconclusive`. A sequence with
+`limit_is_lower_bound: true` repeated a level below a generator-limited
+level. The target was not judged at that higher level, so its real limit may
+be higher than `highest_repeatedly_passing_level`. The top-level
+`limit_is_lower_bound` is true when either sequence's is.
+
+The report's top-level `verdict` is `fail` if the run was interrupted or
+either sequence failed, `inconclusive` if either sequence is inconclusive,
+and `pass` otherwise. Execution exits zero when both sequences establish a
+repeatedly passing level and the report is saved successfully if requested.
+It exits `3` when the top-level verdict is `inconclusive`, and `1` for any
+other failure.
 
 The JSON report uses `kind: workload_capacity` and `schema_version: 1`.
 For each sequence, `configured_ceiling` is its largest configured level.
 `first_failure` is null when no search trial failed. Inconclusive trials
-never set it; they appear in `generator_limited_levels` instead.
-`highest_repeatedly_passing_level` requires both confirmations to pass and
-is null when the first level fails or any confirmation fails.
+never set it; they appear in `generator_limited_levels` instead. If the
+trial at `first_failure` also lost offers to `scheduler_late` (its
+`generator.limited` is true), the target failed while receiving less than
+that level's planned rate. `highest_repeatedly_passing_level` requires both
+confirmations to pass. It is null when no search level passed (the first
+level failed, or every level was inconclusive), when a confirmation failed
+or was inconclusive, or when the run was interrupted. The sequence `verdict`
+tells a target failure (`fail`) from a generator limit (`inconclusive`).
 Ordered trials report the ceiling and level, attempt type, the measured
 peak number of client requests in flight, status counts, counts with no
 HTTP status, and failure or unsent reasons. HTTP status counts include any

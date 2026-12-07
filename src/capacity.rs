@@ -284,6 +284,7 @@ impl Trial {
             "level": self.level, "configured_ceiling": ceiling, "attempt": phase,
             "confirmation": confirmation, "measured": phase != "warmup",
             "passed": self.passed(), "verdict": self.verdict(), "interrupted": self.interrupted,
+            "generator": {"limited": self.generator_late() > 0, "scheduler_late_unsent": self.generator_late()},
             "success_p95_gate_passed": self.latency_gate_passed,
             "elapsed_secs": self.elapsed.as_secs_f64(), "peak_client_in_flight": self.peak,
             "counts": {
@@ -449,65 +450,83 @@ impl Runner<'_> {
         }
         Ok(trial)
     }
+}
 
-    async fn sweep(&mut self, schedule: Schedule, levels: &[u32]) -> Result<Sweep, String> {
-        let ceiling = *levels.last().expect("validated levels");
-        let mut sweep = Sweep {
-            ceiling,
-            first_failure: None,
-            last_pass: None,
-            repeated: None,
-            inconclusive: Vec::new(),
-            confirmation_failed: false,
-            peak: 0,
-            trials: Vec::new(),
-        };
-        for &level in levels {
-            if self.interrupted {
-                break;
-            }
-            let trial = self.trial(schedule, level, true).await?;
-            sweep.record(&trial, "search", None);
-            if trial.interrupted {
-                break;
-            }
-            match trial.verdict() {
-                Verdict::Pass => sweep.last_pass = Some(level),
-                // The generator, not the target, missed this level. Keep searching.
-                Verdict::Inconclusive => sweep.inconclusive.push(level),
-                Verdict::Fail => {
-                    sweep.first_failure = Some(level);
-                    break;
-                }
-            }
-        }
-        if let Some(level) = sweep.last_pass {
-            let mut confirmed = true;
-            for number in 1..=CONFIRMATIONS {
-                if self.interrupted {
-                    confirmed = false;
-                    break;
-                }
-                let trial = self.trial(schedule, level, true).await?;
-                match trial.verdict() {
-                    Verdict::Pass => {}
-                    Verdict::Inconclusive => {
-                        confirmed = false;
-                        if !sweep.inconclusive.contains(&level) {
-                            sweep.inconclusive.push(level);
-                        }
-                    }
-                    Verdict::Fail => {
-                        confirmed = false;
-                        sweep.confirmation_failed = !trial.interrupted;
-                    }
-                }
-                sweep.record(&trial, "confirmation", Some(number));
-            }
-            sweep.repeated = confirmed.then_some(level);
-        }
-        Ok(sweep)
+/// Runs the measured trials of a sweep. The runner sends real requests; tests
+/// script the trials to check the search rules.
+trait Trials {
+    /// True once a trial was interrupted, in this sweep or an earlier one.
+    fn interrupted(&self) -> bool;
+    async fn measured_trial(&mut self, schedule: Schedule, level: u32) -> Result<Trial, String>;
+}
+
+impl Trials for Runner<'_> {
+    fn interrupted(&self) -> bool {
+        self.interrupted
     }
+
+    async fn measured_trial(&mut self, schedule: Schedule, level: u32) -> Result<Trial, String> {
+        self.trial(schedule, level, true).await
+    }
+}
+
+/// Searches the levels in order, then confirms the last passing level. Only a
+/// target failure ends the search: a generator-limited level is recorded and
+/// the search moves on to the next level.
+async fn sweep(
+    trials: &mut impl Trials,
+    schedule: Schedule,
+    levels: &[u32],
+) -> Result<Sweep, String> {
+    let mut sweep = Sweep::new(*levels.last().expect("validated levels"));
+    for &level in levels {
+        if trials.interrupted() {
+            sweep.interrupted = true;
+            break;
+        }
+        let trial = trials.measured_trial(schedule, level).await?;
+        sweep.record(&trial, "search", None);
+        if trial.interrupted {
+            sweep.interrupted = true;
+            break;
+        }
+        match trial.verdict() {
+            Verdict::Pass => sweep.last_pass = Some(level),
+            Verdict::Inconclusive => sweep.add_generator_limited(level),
+            Verdict::Fail => {
+                sweep.first_failure = Some(level);
+                break;
+            }
+        }
+    }
+    if let Some(level) = sweep.last_pass {
+        let mut confirmed = true;
+        for number in 1..=CONFIRMATIONS {
+            if trials.interrupted() {
+                sweep.interrupted = true;
+                confirmed = false;
+                break;
+            }
+            let trial = trials.measured_trial(schedule, level).await?;
+            sweep.record(&trial, "confirmation", Some(number));
+            sweep.interrupted |= trial.interrupted;
+            match trial.verdict() {
+                Verdict::Pass => {}
+                Verdict::Inconclusive => {
+                    confirmed = false;
+                    sweep.add_generator_limited(level);
+                }
+                Verdict::Fail => {
+                    confirmed = false;
+                    // An interruption is not a target failure, and must not
+                    // erase one an earlier confirmation found.
+                    sweep.confirmation_failed |= !trial.interrupted;
+                }
+            }
+        }
+        sweep.repeated = confirmed.then_some(level);
+    }
+    Ok(sweep)
 }
 
 struct Sweep {
@@ -515,28 +534,52 @@ struct Sweep {
     first_failure: Option<u32>,
     last_pass: Option<u32>,
     repeated: Option<u32>,
-    /// Levels where a trial lost offers only to the generator's own schedule.
-    inconclusive: Vec<u32>,
+    /// Ascending levels where a search or confirmation trial lost offers only
+    /// to the generator's own schedule.
+    generator_limited: Vec<u32>,
     confirmation_failed: bool,
+    /// This sweep was cut short, or skipped, because the run was interrupted.
+    interrupted: bool,
     peak: usize,
     trials: Vec<Value>,
 }
 
 impl Sweep {
+    fn new(ceiling: u32) -> Self {
+        Self {
+            ceiling,
+            first_failure: None,
+            last_pass: None,
+            repeated: None,
+            generator_limited: Vec::new(),
+            confirmation_failed: false,
+            interrupted: false,
+            peak: 0,
+            trials: Vec::new(),
+        }
+    }
+
     fn record(&mut self, trial: &Trial, phase: &'static str, number: Option<u32>) {
         self.peak = self.peak.max(trial.peak);
         self.trials.push(trial.json(phase, number, self.ceiling));
     }
 
-    /// Pass once a level repeats. A target failure with no repeated level fails.
-    /// Otherwise generator losses leave the sweep inconclusive.
-    fn verdict(&self, interrupted: bool) -> Verdict {
-        if self.repeated.is_some() {
+    fn add_generator_limited(&mut self, level: u32) {
+        if let Err(at) = self.generator_limited.binary_search(&level) {
+            self.generator_limited.insert(at, level);
+        }
+    }
+
+    /// Pass once a level repeats. An interruption, a failed confirmation, or a
+    /// target failure before any level passed fails. Otherwise generator losses
+    /// left the sweep unconfirmed, so it is inconclusive.
+    fn verdict(&self) -> Verdict {
+        if self.interrupted || self.confirmation_failed {
+            Verdict::Fail
+        } else if self.repeated.is_some() {
             Verdict::Pass
-        } else if interrupted
-            || self.confirmation_failed
-            || (self.first_failure.is_some() && self.last_pass.is_none())
-            || self.inconclusive.is_empty()
+        } else if (self.first_failure.is_some() && self.last_pass.is_none())
+            || self.generator_limited.is_empty()
         {
             Verdict::Fail
         } else {
@@ -544,12 +587,24 @@ impl Sweep {
         }
     }
 
-    fn json(&self, interrupted: bool) -> Value {
+    /// True when a generator-limited level lies above the repeated level: the
+    /// target was not judged there, so its real limit may be higher.
+    fn limit_is_lower_bound(&self) -> bool {
+        self.repeated.is_some_and(|level| {
+            self.generator_limited
+                .last()
+                .is_some_and(|&highest| highest > level)
+        })
+    }
+
+    fn json(&self) -> Value {
         json!({
-            "verdict": self.verdict(interrupted), "generator_limited_levels": self.inconclusive,
+            "verdict": self.verdict(), "interrupted": self.interrupted,
             "configured_ceiling": self.ceiling, "first_failure": self.first_failure,
             "last_passing_search_level": self.last_pass,
             "highest_repeatedly_passing_level": self.repeated,
+            "limit_is_lower_bound": self.limit_is_lower_bound(),
+            "generator_limited_levels": self.generator_limited,
             "peak_client_in_flight": self.peak, "trials": self.trials,
         })
     }
@@ -614,27 +669,38 @@ pub async fn run(options: CapacityOptions) -> Result<Value, String> {
             false,
         )
         .await?;
-    let sustained = runner
-        .sweep(
-            Schedule::FixedRate {
-                duration_ms: plan.sustained.duration_ms,
-            },
-            &plan.sustained.rates_per_sec,
-        )
-        .await?;
-    let bursts = runner.sweep(Schedule::Burst, &plan.bursts.sizes).await?;
+    let sustained = sweep(
+        &mut runner,
+        Schedule::FixedRate {
+            duration_ms: plan.sustained.duration_ms,
+        },
+        &plan.sustained.rates_per_sec,
+    )
+    .await?;
+    let bursts = sweep(&mut runner, Schedule::Burst, &plan.bursts.sizes).await?;
+    let (passed, verdict) = outcome(&sustained, &bursts, runner.interrupted);
     report["warmup"] = warmup.json("warmup", None, plan.warmup.rate_per_sec);
-    report["sustained"] = sustained.json(runner.interrupted);
-    report["bursts"] = bursts.json(runner.interrupted);
+    report["sustained"] = sustained.json();
+    report["bursts"] = bursts.json();
     report["interrupted"] = json!(runner.interrupted);
     report["peak_client_in_flight"] = json!(sustained.peak.max(bursts.peak));
-    report["passed"] =
-        json!(!runner.interrupted && sustained.repeated.is_some() && bursts.repeated.is_some());
-    report["verdict"] = json!(overall_verdict(
-        sustained.verdict(runner.interrupted),
-        bursts.verdict(runner.interrupted),
-    ));
+    report["passed"] = json!(passed);
+    report["verdict"] = json!(verdict);
+    report["limit_is_lower_bound"] =
+        json!(sustained.limit_is_lower_bound() || bursts.limit_is_lower_bound());
     Ok(report)
+}
+
+/// The run passes only when both sequences repeat a level and nothing was
+/// interrupted. An interrupted run fails, whatever its finished sequences say.
+fn outcome(sustained: &Sweep, bursts: &Sweep, interrupted: bool) -> (bool, Verdict) {
+    let passed = !interrupted && sustained.repeated.is_some() && bursts.repeated.is_some();
+    let verdict = if interrupted {
+        Verdict::Fail
+    } else {
+        overall_verdict(sustained.verdict(), bursts.verdict())
+    };
+    (passed, verdict)
 }
 
 fn overall_verdict(sustained: Verdict, bursts: Verdict) -> Verdict {
@@ -650,6 +716,7 @@ fn overall_verdict(sustained: Verdict, bursts: Verdict) -> Verdict {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::VecDeque;
 
     fn trial(offered: u64, passed: u64, late: u64, failed: u64) -> Trial {
         let mut trial = Trial::new(10, offered);
@@ -659,72 +726,217 @@ mod tests {
         trial
     }
 
-    fn sweep(first_failure: Option<u32>, last_pass: Option<u32>, inconclusive: &[u32]) -> Sweep {
-        Sweep {
-            ceiling: 4,
-            first_failure,
-            last_pass,
-            repeated: None,
-            inconclusive: inconclusive.to_vec(),
-            confirmation_failed: false,
-            peak: 0,
-            trials: Vec::new(),
+    fn pass() -> Trial {
+        trial(10, 10, 0, 0)
+    }
+
+    fn late() -> Trial {
+        trial(10, 9, 1, 0)
+    }
+
+    fn fail() -> Trial {
+        trial(10, 9, 0, 1)
+    }
+
+    fn interrupted() -> Trial {
+        let mut trial = trial(10, 5, 0, 0);
+        trial.unsent(5, "run_interrupted");
+        trial.interrupted = true;
+        trial
+    }
+
+    /// Plays back scripted trials in order, as the runner would measure them.
+    struct Scripted {
+        script: VecDeque<Trial>,
+        levels: Vec<u32>,
+        interrupted: bool,
+    }
+
+    impl Trials for Scripted {
+        fn interrupted(&self) -> bool {
+            self.interrupted
         }
+
+        async fn measured_trial(&mut self, _: Schedule, level: u32) -> Result<Trial, String> {
+            let mut trial = self.script.pop_front().expect("a scripted trial");
+            trial.level = level;
+            self.interrupted |= trial.interrupted;
+            self.levels.push(level);
+            Ok(trial)
+        }
+    }
+
+    /// Runs the real search over scripted trials and returns the sweep and
+    /// the levels it measured, in order.
+    async fn search(script: Vec<Trial>, levels: &[u32]) -> (Sweep, Vec<u32>) {
+        let mut trials = Scripted {
+            script: script.into(),
+            levels: Vec::new(),
+            interrupted: false,
+        };
+        let sweep = sweep(&mut trials, Schedule::Burst, levels).await.unwrap();
+        assert!(trials.script.is_empty(), "every scripted trial ran");
+        (sweep, trials.levels)
     }
 
     #[test]
     fn generator_losses_make_a_trial_inconclusive_not_failed() {
-        assert_eq!(trial(10, 10, 0, 0).verdict(), Verdict::Pass);
-        assert_eq!(trial(10, 9, 1, 0).verdict(), Verdict::Inconclusive);
+        assert_eq!(pass().verdict(), Verdict::Pass);
+        assert_eq!(late().verdict(), Verdict::Inconclusive);
         // Nothing was sent, so the empty latency gate is not target evidence.
         let mut all_late = trial(10, 0, 10, 0);
         all_late.latency_gate_passed = Some(false);
         assert_eq!(all_late.verdict(), Verdict::Inconclusive);
         // A target failure wins over generator losses.
         assert_eq!(trial(10, 8, 1, 1).verdict(), Verdict::Fail);
-        let mut slow = trial(10, 9, 1, 0);
+        let mut slow = late();
         slow.latency_gate_passed = Some(false);
         assert_eq!(slow.verdict(), Verdict::Fail);
         // Client in-flight saturation follows target latency, so it still fails.
         let mut saturated = trial(10, 8, 1, 0);
         saturated.unsent(1, "capacity");
         assert_eq!(saturated.verdict(), Verdict::Fail);
-        let mut interrupted = trial(10, 9, 1, 0);
-        interrupted.interrupted = true;
-        assert_eq!(interrupted.verdict(), Verdict::Fail);
+        let mut cut_short = late();
+        cut_short.interrupted = true;
+        assert_eq!(cut_short.verdict(), Verdict::Fail);
+        let json = late().json("search", None, 10);
+        assert_eq!(json["verdict"], "inconclusive");
         assert_eq!(
-            trial(10, 9, 1, 0).json("search", None, 10)["verdict"],
-            "inconclusive"
+            json["generator"],
+            json!({"limited": true, "scheduler_late_unsent": 1})
         );
     }
 
-    #[test]
-    fn sweeps_report_generator_limits_separately_from_target_limits() {
-        let mut passed = sweep(None, Some(3), &[2]);
-        passed.repeated = Some(3);
-        assert_eq!(passed.verdict(false), Verdict::Pass);
-        assert_eq!(passed.verdict(true), Verdict::Pass);
-        // Only generator losses: the target was never judged.
+    #[tokio::test]
+    async fn a_generator_limited_level_never_ends_the_search() {
+        let (sweep, levels) = search(
+            vec![pass(), late(), pass(), fail(), pass(), pass()],
+            &[1, 2, 3, 4],
+        )
+        .await;
+        assert_eq!(levels, [1, 2, 3, 4, 3, 3]);
+        assert_eq!(sweep.last_pass, Some(3));
+        assert_eq!(sweep.first_failure, Some(4));
+        assert_eq!(sweep.repeated, Some(3));
+        assert_eq!(sweep.generator_limited, [2]);
+        assert_eq!(sweep.verdict(), Verdict::Pass);
+        assert!(!sweep.limit_is_lower_bound());
+    }
+
+    #[tokio::test]
+    async fn only_generator_losses_leave_the_sweep_inconclusive() {
+        let (sweep, levels) = search(vec![late(), late(), late()], &[1, 2, 3]).await;
         assert_eq!(
-            sweep(None, None, &[1, 2, 3, 4]).verdict(false),
-            Verdict::Inconclusive
+            levels,
+            [1, 2, 3],
+            "no level passed, so nothing is confirmed"
         );
-        // A passing level that the generator could not confirm.
-        assert_eq!(
-            sweep(Some(4), Some(3), &[3]).verdict(false),
-            Verdict::Inconclusive
-        );
-        // A target failure with nothing passing is the target's limit.
-        assert_eq!(sweep(Some(2), None, &[1]).verdict(false), Verdict::Fail);
-        assert_eq!(sweep(Some(1), None, &[]).verdict(false), Verdict::Fail);
-        let mut refuted = sweep(Some(4), Some(3), &[3]);
-        refuted.confirmation_failed = true;
-        assert_eq!(refuted.verdict(false), Verdict::Fail);
-        assert_eq!(sweep(None, None, &[1]).verdict(true), Verdict::Fail);
-        let json = sweep(None, None, &[1, 2]).json(false);
+        assert_eq!(sweep.verdict(), Verdict::Inconclusive);
+        let json = sweep.json();
         assert_eq!(json["verdict"], "inconclusive");
-        assert_eq!(json["generator_limited_levels"], json!([1, 2]));
         assert_eq!(json["first_failure"], Value::Null);
+        assert_eq!(json["highest_repeatedly_passing_level"], Value::Null);
+        assert_eq!(json["generator_limited_levels"], json!([1, 2, 3]));
+        assert_eq!(json["limit_is_lower_bound"], false);
+    }
+
+    #[tokio::test]
+    async fn a_repeated_level_below_a_generator_limit_is_a_lower_bound() {
+        let (sweep, levels) =
+            search(vec![pass(), late(), late(), pass(), pass()], &[1, 2, 3]).await;
+        assert_eq!(levels, [1, 2, 3, 1, 1]);
+        assert_eq!(sweep.verdict(), Verdict::Pass);
+        let json = sweep.json();
+        assert_eq!(json["highest_repeatedly_passing_level"], 1);
+        assert_eq!(json["first_failure"], Value::Null);
+        assert_eq!(json["generator_limited_levels"], json!([2, 3]));
+        assert_eq!(json["limit_is_lower_bound"], true);
+    }
+
+    #[tokio::test]
+    async fn an_inconclusive_confirmation_leaves_the_level_unconfirmed() {
+        let (sweep, levels) =
+            search(vec![pass(), pass(), late(), late(), pass()], &[1, 2, 3]).await;
+        assert_eq!(levels, [1, 2, 3, 2, 2]);
+        assert_eq!(sweep.repeated, None);
+        assert!(!sweep.confirmation_failed);
+        // Confirmation levels join the search levels in ascending order.
+        assert_eq!(sweep.generator_limited, [2, 3]);
+        assert_eq!(sweep.verdict(), Verdict::Inconclusive);
+        assert!(!sweep.limit_is_lower_bound());
+    }
+
+    #[tokio::test]
+    async fn target_failures_fail_the_sweep_despite_generator_losses() {
+        // The target failed before any level passed.
+        let (sweep, _) = search(vec![late(), fail()], &[1, 2]).await;
+        assert_eq!(sweep.first_failure, Some(2));
+        assert_eq!(sweep.generator_limited, [1]);
+        assert_eq!(sweep.verdict(), Verdict::Fail);
+        // A failed confirmation is not erased by an inconclusive one.
+        let (sweep, _) = search(vec![pass(), fail(), late()], &[1]).await;
+        assert!(sweep.confirmation_failed);
+        assert_eq!(sweep.verdict(), Verdict::Fail);
+        // Nor by a later interrupted one.
+        let (sweep, levels) = search(vec![pass(), fail(), interrupted()], &[1]).await;
+        assert_eq!(levels, [1, 1, 1]);
+        assert!(sweep.confirmation_failed && sweep.interrupted);
+        assert_eq!(sweep.verdict(), Verdict::Fail);
+    }
+
+    #[tokio::test]
+    async fn interrupted_sweeps_fail_and_stop() {
+        let (sweep, levels) = search(vec![late(), interrupted()], &[1, 2, 3]).await;
+        assert_eq!(levels, [1, 2]);
+        assert!(sweep.interrupted);
+        assert_eq!(sweep.verdict(), Verdict::Fail);
+        // A sweep skipped because the run was already interrupted.
+        let mut trials = Scripted {
+            script: VecDeque::new(),
+            levels: Vec::new(),
+            interrupted: true,
+        };
+        let skipped = super::sweep(&mut trials, Schedule::Burst, &[1, 2])
+            .await
+            .unwrap();
+        assert!(trials.levels.is_empty());
+        assert_eq!(skipped.verdict(), Verdict::Fail);
+        assert_eq!(skipped.json()["interrupted"], true);
+    }
+
+    #[tokio::test]
+    async fn the_run_verdict_agrees_with_passed() {
+        let sweeps = [
+            search(vec![pass(), pass(), pass()], &[1]).await.0,
+            search(vec![late(), late()], &[1, 2]).await.0,
+            search(vec![fail()], &[1]).await.0,
+            search(vec![pass(), interrupted()], &[1]).await.0,
+        ];
+        for sustained in &sweeps {
+            for bursts in &sweeps {
+                for interrupted in [false, true] {
+                    // Only a run whose own trials were interrupted can have an
+                    // interrupted sweep.
+                    if !interrupted && (sustained.interrupted || bursts.interrupted) {
+                        continue;
+                    }
+                    let (passed, verdict) = outcome(sustained, bursts, interrupted);
+                    assert_eq!(passed, verdict == Verdict::Pass);
+                }
+            }
+        }
+        // A sequence that finished inconclusive keeps its own verdict when the
+        // run is interrupted later, in the other sequence; the run fails.
+        let (inconclusive, interrupted) = (&sweeps[1], &sweeps[3]);
+        assert_eq!(
+            outcome(inconclusive, interrupted, true),
+            (false, Verdict::Fail)
+        );
+        assert_eq!(inconclusive.json()["verdict"], "inconclusive");
+        assert_eq!(
+            outcome(&sweeps[0], inconclusive, false),
+            (false, Verdict::Inconclusive)
+        );
     }
 
     #[test]
