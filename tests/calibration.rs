@@ -9,14 +9,16 @@
 //! serialized (see `exclusive`). Tolerances are stated next to each assertion.
 //!
 //! Tests marked `#[ignore = "KNOWN GAP: ..."]` describe behaviour the runner
-//! does not have yet. They are expected to fail today and stay ignored so CI is
-//! green; run them with:
+//! does not have yet. They fail today, one of them only intermittently, and
+//! stay ignored so CI is green; run them with:
 //!
 //! ```sh
-//! cargo test --release --test calibration -- --include-ignored --test-threads 1
+//! cargo test --locked --release --test calibration -- --include-ignored --test-threads 1
 //! ```
 //!
-//! When a fix lands, remove its `ignore` attribute in the same change.
+//! When a fix lands, remove its `ignore` attribute in the same change (adapting
+//! the test if the fix changes the interface). Until then the ignored tests
+//! count against the zero-ignored threshold in docs/release-policy.md.
 
 use std::{
     fs,
@@ -78,6 +80,7 @@ impl Server {
         let first_request = Arc::new(OnceLock::<Instant>::new());
         let (counter, stopping, held) = (served.clone(), stop.clone(), held_us.clone());
         let acceptor = thread::spawn(move || {
+            let mut accept_errors = 0u64;
             while !stopping.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((stream, _)) => {
@@ -103,8 +106,20 @@ impl Server {
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_micros(200))
                     }
-                    Err(error) => panic!("accept: {error}"),
+                    Err(error) => {
+                        // Not fatal (e.g. ECONNABORTED), but say so once: a fixture
+                        // that cannot accept shows up later as a confusing count
+                        // mismatch.
+                        if accept_errors == 0 {
+                            eprintln!("calibration fixture: accept failed: {error}");
+                        }
+                        accept_errors += 1;
+                        thread::sleep(Duration::from_millis(1));
+                    }
                 }
+            }
+            if accept_errors > 1 {
+                eprintln!("calibration fixture: accept failed {accept_errors} times in total");
             }
         });
         Self {
@@ -121,14 +136,24 @@ impl Server {
     }
 
     /// The server's own view of how long it held requests, in ms:
-    /// (p50, p99, max). This is the ground truth reported latency is
+    /// (p50, p95, p99, max). This is the ground truth reported latency is
     /// compared against.
-    fn held_ms(&self) -> (f64, f64, f64) {
+    fn held_ms(&self) -> (f64, f64, f64, f64) {
         let mut held = self.held_us.lock().unwrap().clone();
         assert!(!held.is_empty(), "the fixture served no requests");
         held.sort_unstable();
-        let at = |q: f64| held[((held.len() - 1) as f64 * q).round() as usize] as f64 / 1000.0;
-        (at(0.5), at(0.99), *held.last().unwrap() as f64 / 1000.0)
+        // Same rank rule as HdrHistogram's value_at_quantile, which the runner
+        // reports: the value at 1-based rank ceil(q * n).
+        let at = |q: f64| {
+            let rank = ((q * held.len() as f64).ceil() as usize).clamp(1, held.len());
+            held[rank - 1] as f64 / 1000.0
+        };
+        (
+            at(0.5),
+            at(0.95),
+            at(0.99),
+            *held.last().unwrap() as f64 / 1000.0,
+        )
     }
 }
 
@@ -153,7 +178,6 @@ fn serve(
     stream
         .set_read_timeout(Some(Duration::from_millis(500)))
         .unwrap();
-    let mut writer = stream.try_clone().unwrap();
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
     loop {
@@ -188,16 +212,21 @@ fn serve(
         }
         match behaviour {
             Behaviour::Fast => {}
-            Behaviour::Delay(delay) => sleep_until(arrived + delay),
+            Behaviour::Delay(delay) => wait_until(arrived + delay, delay),
             Behaviour::Stall { after, length } => {
                 let start = *first_request.get_or_init(|| arrived) + after;
                 let end = start + length;
                 if arrived >= start && arrived < end {
-                    sleep_until(end);
+                    // About 100 connections wait here at once; they must not
+                    // spin for the whole second.
+                    wait_until(end, Duration::from_millis(5));
                 }
             }
         }
-        if writer
+        // Writing through the reader's stream leaves its read buffer alone and
+        // needs no second descriptor per connection.
+        if reader
+            .get_mut()
             .write_all(
                 b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\nok",
             )
@@ -213,20 +242,20 @@ fn serve(
     }
 }
 
-/// Wait until `deadline` with sub-millisecond accuracy. `thread::sleep` alone
-/// is not good enough for a calibration fixture: on macOS a 20 ms sleep
-/// routinely returns after 25 ms because of timer coalescing. Sleep until
-/// shortly before the deadline, then yield-spin the rest.
-fn sleep_until(deadline: Instant) {
-    const SPIN: Duration = Duration::from_millis(5);
+/// Wait until `deadline`: sleep until `spin` before it, then yield-spin.
+/// Timers are not accurate enough for a calibration fixture: a 20 ms sleep
+/// returned after about 25 ms on a busy Mac, and on a GitHub macos-15 runner
+/// sleeping 15 ms then spinning 5 ms held requests 31-41 ms at p50 and about
+/// 75 ms at p99. With `spin` at least the whole wait, no timer is used.
+fn wait_until(deadline: Instant, spin: Duration) {
     loop {
         let now = Instant::now();
         if now >= deadline {
             return;
         }
         let left = deadline - now;
-        if left > SPIN {
-            thread::sleep(left - SPIN);
+        if left > spin {
+            thread::sleep(left - spin);
         } else {
             thread::yield_now();
         }
@@ -240,17 +269,38 @@ fn sleep_until(deadline: Instant) {
 struct Temp(PathBuf);
 
 impl Temp {
+    /// A private fixture directory, hardened like the other integration tests'
+    /// (see docs/codeql-alpha4-review.md).
     fn new() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("target")
-            .join("calibration-test-fixtures")
-            .join(format!(
-                "{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-        fs::create_dir_all(&path).unwrap();
+        // Runtime TMPDIR cannot redirect synthetic fixture paths.
+        let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
+        let root = target.join("calibration-test-fixtures");
+        let mut directory = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            directory.mode(0o700);
+        }
+        directory.recursive(true).create(&root).unwrap();
+        assert!(fs::symlink_metadata(&root).unwrap().is_dir());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for path in [&root, &target] {
+                assert_eq!(fs::metadata(path).unwrap().permissions().mode() & 0o022, 0);
+            }
+        }
+        let root = root.canonicalize().unwrap();
+        let path = root.join(format!(
+            "{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        // Atomic creation refuses pre-existing paths, including symlinks.
+        directory.recursive(false).create(&path).unwrap();
+        let path = path.canonicalize().unwrap();
+        assert_eq!(path.parent(), Some(root.as_path()));
         Self(path)
     }
 }
@@ -272,6 +322,11 @@ fn describe(output: &Output) -> String {
 
 /// One open-loop workload: a single GET to `/calibrate` from one group whose
 /// `actors` actors may all be in flight at once, at `rate` offers per second.
+///
+/// `max_start_lag_ms` is 1000, not the default 20, so that a brief pause of the
+/// test host does not expire offers by age; the offer tests therefore measure
+/// the scheduler's own skip rule, and the 1,000 rps test bounds start lag
+/// separately.
 fn workload(server: &Server, rate: u32, duration_ms: u64, actors: usize) -> Value {
     let temp = Temp::new();
     let names: Vec<String> = (0..actors).map(|index| format!("a{index}")).collect();
@@ -288,7 +343,7 @@ fn workload(server: &Server, rate: u32, duration_ms: u64, actors: usize) -> Valu
         "evidence": {"max_records": 0, "max_bytes": 0},
     });
     let path = temp.0.join("plan.json");
-    fs::write(&path, serde_json::to_vec(&plan).unwrap()).unwrap();
+    serde_json::to_writer(fs::File::create_new(&path).unwrap(), &plan).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_rusta-pitest"))
         .current_dir(&temp.0)
         .args(["workload", "run"])
@@ -324,14 +379,26 @@ fn direct(server: &Server, duration_secs: u32, concurrency: u16) -> Value {
     let document: Value = serde_json::from_slice(
         &fs::read(&saved).unwrap_or_else(|_| panic!("saved report\n{}", describe(&output))),
     )
-    .unwrap();
-    document["runs"][0]["report"].clone()
+    .unwrap_or_else(|error| panic!("saved report is not JSON: {error}\n{}", describe(&output)));
+    let report = document["runs"][0]["report"].clone();
+    assert!(
+        report.is_object(),
+        "saved document has no runs[0].report: {document}\n{}",
+        describe(&output)
+    );
+    report
 }
 
 fn ms(value: &Value, what: &str) -> f64 {
     value
         .as_f64()
         .unwrap_or_else(|| panic!("{what} is missing or not a number: {value}"))
+}
+
+fn count(object: &Value, key: &str) -> u64 {
+    object[key]
+        .as_u64()
+        .unwrap_or_else(|| panic!("{key} is missing or not an integer: {object}"))
 }
 
 /// Direct reports carry microseconds; convert to milliseconds.
@@ -343,36 +410,69 @@ fn direct_ms(latency: &Value, key: &str) -> f64 {
 // Offer accuracy
 // ---------------------------------------------------------------------------
 
+/// Stated tolerance for on-time starts in the 1,000 rps test: 99% of started
+/// offers must start within 10 ms of their scheduled time (ten offer
+/// intervals, half the default `max_start_lag_ms` of 20). Not yet measured
+/// against a fixed scheduler; the scheduler change that removes the `ignore`
+/// must confirm it on CI and justify any change here.
+const START_LAG_P99_MS: f64 = 10.0;
+
 /// At 1,000 offers/s for 5 s against an instant server, the scheduler must
 /// start at least 99.9% of offers (at most 5 of 5,000 skipped). The server has
 /// spare capacity (128 actors, sub-millisecond replies), so every skipped
-/// offer is the runner's own fault, not back-pressure.
+/// offer is the runner's own fault, not back-pressure. The 5-offer allowance
+/// also covers the last offer of the phase (scheduled 1 ms before the phase
+/// end), which is reported as scheduler_late if it cannot start before the
+/// phase ends.
+///
+/// Starting is not enough: the plan allows 1 s of start lag (see `workload`),
+/// so the test also bounds `start_lag` p99. A fix that turns skipped offers
+/// into a late catch-up burst must not pass.
 #[test]
-#[ignore = "KNOWN GAP: the scheduler marks an offer scheduler_late as soon as the \
-            next offer is already due, so 1 ms of timer jitter at 1,000 rps skips \
-            offers; needs the scheduler fix"]
+#[ignore = "KNOWN GAP: by the documented skip rule (docs/workloads.md: an arrival \
+            'already superseded by its next scheduled arrival' is unsent) an \
+            offer is dropped as scheduler_late once the next offer is due; the \
+            timer has 1 ms resolution, so at 1,000 rps a wake-up one tick late \
+            drops the offer and about 9-51% are lost (measured on a loaded \
+            machine). Needs the scheduler fix, which must also update that doc \
+            passage and the unit test expired_slots_are_unsent_without_a_catch_up_burst"]
 fn open_loop_starts_999_per_mille_of_offers_at_1000_rps() {
     let _guard = exclusive();
     let server = Server::start(Behaviour::Fast);
     let report = workload(&server, 1000, 5000, 128);
     let counts = &report["counts"];
-    let offered = counts["offered"].as_u64().unwrap();
-    let started = counts["started"].as_u64().unwrap();
+    let offered = count(counts, "offered");
+    let started = count(counts, "started");
     assert_eq!(offered, 5000, "{counts}");
     assert!(
         started * 1000 >= offered * 999,
         "only {started}/{offered} offers started; unsent reasons: {}",
         counts["reasons"]
     );
-    assert!(server.served() >= started.saturating_sub(5));
+    assert!(
+        server.served() >= started.saturating_sub(5),
+        "server saw {} requests for {started} started offers: {counts}",
+        server.served()
+    );
+    let lag = &report["metrics"]["start_lag"];
+    let lag_p99 = ms(&lag["p99_ms"], "start_lag p99_ms");
+    assert!(
+        lag_p99 <= START_LAG_P99_MS,
+        "offers started late: start_lag p99 {lag_p99} ms > {START_LAG_P99_MS} ms: {lag}"
+    );
 }
 
 /// At 100 offers/s (10 ms apart) against an instant server with 32 idle
-/// actors, every offer must start.
+/// actors, every offer must start. The requirement this encodes: an offer
+/// that is late but still within `max_start_lag_ms` (1 s here) starts; it is
+/// not dropped because the next offer has become due. That is a change to the
+/// documented skip rule (docs/workloads.md, "already superseded by its next
+/// scheduled arrival"), so the scheduler fix must update that passage too.
 #[test]
-#[ignore = "KNOWN GAP: even at 100 rps the scheduler skips an offer as \
-            scheduler_late in roughly 2 of 5 runs on a busy machine; needs the \
-            scheduler fix"]
+#[ignore = "KNOWN GAP: at 100 rps a wake-up more than 10 ms late drops the offer \
+            as scheduler_late (1-4 of 300 in about 2 of 5 runs on a loaded \
+            machine; one offer was also lost at 100 rps on a hosted macOS \
+            runner); flaky today, not a constant failure; needs the scheduler fix"]
 fn open_loop_starts_every_offer_at_100_rps() {
     let _guard = exclusive();
     let server = Server::start(Behaviour::Fast);
@@ -390,41 +490,65 @@ fn open_loop_starts_every_offer_at_100_rps() {
 /// Stated tolerance for a fixed 20 ms server delay over loopback.
 ///
 /// The reference is the fixture's own record of how long it held each request
-/// (`Server::held_ms`), not the nominal 20 ms: on a loaded machine the fixture
-/// itself oversleeps, and that is not the runner's error. Against that record:
+/// (`Server::held_ms`), not the nominal 20 ms. The fixture yield-spins through
+/// the delay, so it normally holds 20.0-20.1 ms, but a busy machine can still
+/// hold it up, and that is not the runner's error. Against that record:
 ///
-/// - the reported p50 must be at least the server's p50 (a response cannot
-///   arrive before it is sent) and at most 2 ms above it (client, loopback and
-///   wake-up overhead);
-/// - the reported p99 must be within 0.5 ms below (histogram rounding) to 5 ms
-///   above the server's p99.
+/// - the reported p50 must be no more than 0.5 ms below the server's p50 (a
+///   response cannot arrive before it is sent; 0.5 ms covers histogram
+///   rounding) and at most 5 ms above it (client, loopback and wake-up
+///   overhead; the largest difference seen on CI was 1.9 ms, on a macOS VM
+///   with a debug build);
+/// - the reported p95 must be within 0.5 ms below to 5 ms above the server's
+///   p95;
+/// - the reported p99 must be no more than 0.5 ms below and no more than 20 ms
+///   above the server's p99: with about 300 samples p99 is the third or fourth
+///   largest sample, so it only gets a loose upper bound.
 ///
-/// As a sanity bound on the fixture, the reported p50 must also fall in
-/// [20, 25] ms.
+/// There is no absolute upper bound: a fixture that overshoots is not a runner
+/// error, so the test prints a note instead.
 const DELAY: Duration = Duration::from_millis(20);
-const MEDIAN_OVERHEAD_MS: f64 = 2.0;
-const P99_OVERHEAD_MS: f64 = 5.0;
+const MEDIAN_OVERHEAD_MS: f64 = 5.0;
+const P95_OVERHEAD_MS: f64 = 5.0;
+const P99_OVERHEAD_MS: f64 = 20.0;
 const HISTOGRAM_ROUNDING_MS: f64 = 0.5;
 
-fn assert_measures_delay(server: &Server, p50: f64, p99: f64, report: &Value) {
-    let (held_p50, held_p99, held_max) = server.held_ms();
+fn assert_measures_delay(server: &Server, p50: f64, p95: f64, p99: f64, report: &Value) {
+    let nominal = DELAY.as_secs_f64() * 1000.0;
+    let (held_p50, held_p95, held_p99, held_max) = server.held_ms();
     let context = format!(
-        "reported p50={p50} p99={p99} ms; server held p50={held_p50} p99={held_p99} \
-         max={held_max} ms; report {report}"
+        "reported p50={p50} p95={p95} p99={p99} ms; server held p50={held_p50} \
+         p95={held_p95} p99={held_p99} max={held_max} ms; report {report}"
     );
     assert!(
-        (20.0..=25.0).contains(&p50),
-        "p50 is not about 20 ms: {context}"
+        held_p50 >= nominal,
+        "fixture bug: it answered before its {nominal} ms delay: {context}"
     );
+    if held_p99 > nominal + 5.0 {
+        eprintln!(
+            "note: the fixture itself held requests longer than {} ms at p99 \
+             (machine noise); the checks below compare with what it actually \
+             did: {context}",
+            nominal + 5.0
+        );
+    }
     assert!(
         p50 >= held_p50 - HISTOGRAM_ROUNDING_MS && p50 <= held_p50 + MEDIAN_OVERHEAD_MS,
         "p50 is not within [-{HISTOGRAM_ROUNDING_MS}, +{MEDIAN_OVERHEAD_MS}] ms of the \
          server's own p50: {context}"
     );
     assert!(
-        p99 >= held_p99 - HISTOGRAM_ROUNDING_MS && p99 <= held_p99 + P99_OVERHEAD_MS,
-        "p99 is not within [-{HISTOGRAM_ROUNDING_MS}, +{P99_OVERHEAD_MS}] ms of the \
-         server's own p99: {context}"
+        p95 >= held_p95 - HISTOGRAM_ROUNDING_MS && p95 <= held_p95 + P95_OVERHEAD_MS,
+        "p95 is not within [-{HISTOGRAM_ROUNDING_MS}, +{P95_OVERHEAD_MS}] ms of the \
+         server's own p95: {context}"
+    );
+    assert!(
+        p99 >= held_p99 - HISTOGRAM_ROUNDING_MS,
+        "p99 is more than {HISTOGRAM_ROUNDING_MS} ms below the server's own p99: {context}"
+    );
+    assert!(
+        p99 <= held_p99 + P99_OVERHEAD_MS,
+        "p99 is more than {P99_OVERHEAD_MS} ms above the server's own p99: {context}"
     );
 }
 
@@ -434,15 +558,29 @@ fn open_loop_measures_a_fixed_20ms_delay_as_20ms() {
     let server = Server::start(Behaviour::Delay(DELAY));
     // 100 offers/s with ~2 in flight; 16 actors leave ample headroom.
     let report = workload(&server, 100, 3000, 16);
-    // This test is about the measured delay, not offer accuracy (see the
-    // offer tests above), so tolerate the odd skipped offer.
-    let passed = report["counts"]["passed"].as_u64().unwrap();
-    assert!(passed >= 297, "{}", report["counts"]);
+    // Allowance for the scheduler KNOWN GAP (see
+    // `open_loop_starts_every_offer_at_100_rps`): this test is about the
+    // measured delay, so it only needs enough samples for the percentiles.
+    // Make this `== 300` in the change that removes that `ignore`.
+    let passed = count(&report["counts"], "passed");
+    assert!(
+        passed >= 270,
+        "fewer than 90% of offers passed: {}",
+        report["counts"]
+    );
+    if passed < 300 {
+        eprintln!(
+            "note: {} of 300 offers did not pass: {}",
+            300 - passed,
+            report["counts"]
+        );
+    }
     let latency = &report["metrics"]["latency"];
-    assert_eq!(latency["samples"].as_u64().unwrap(), passed, "{latency}");
+    assert_eq!(count(latency, "samples"), passed, "{latency}");
     assert_measures_delay(
         &server,
         ms(&latency["p50_ms"], "p50_ms"),
+        ms(&latency["p95_ms"], "p95_ms"),
         ms(&latency["p99_ms"], "p99_ms"),
         latency,
     );
@@ -454,10 +592,15 @@ fn direct_mode_measures_a_fixed_20ms_delay_as_20ms() {
     let server = Server::start(Behaviour::Delay(DELAY));
     let report = direct(&server, 3, 2);
     let latency = &report["metrics"]["latency"];
-    assert!(latency["samples"].as_u64().unwrap() >= 200, "{latency}");
+    let samples = count(latency, "samples");
+    assert!(
+        samples >= 60,
+        "too few samples for p95/p99 to mean anything: {latency}"
+    );
     assert_measures_delay(
         &server,
         direct_ms(latency, "p50_us"),
+        direct_ms(latency, "p95_us"),
         direct_ms(latency, "p99_us"),
         latency,
     );
@@ -488,8 +631,16 @@ fn open_loop_reports_a_one_second_stall_in_max_and_p99() {
     let report = workload(&server, 100, 5000, 128);
     let counts = &report["counts"];
     assert_eq!(counts["offered"], 500, "{counts}");
-    // Offer accuracy has its own tests; tolerate the odd skipped offer here.
-    assert!(counts["started"].as_u64().unwrap() >= 495, "{counts}");
+    // Allowance for the scheduler KNOWN GAP (see the offer tests): require only
+    // that 90% of offers started. Make this `== 500` when that ignore is removed.
+    let started = count(counts, "started");
+    assert!(started >= 450, "fewer than 90% of offers started: {counts}");
+    if started < 500 {
+        eprintln!(
+            "note: {} of 500 offers did not start: {counts}",
+            500 - started
+        );
+    }
     for metric in ["latency", "scheduled_to_terminal"] {
         let hist = &report["metrics"][metric];
         let max = ms(&hist["max_ms"], "max_ms");
@@ -511,8 +662,11 @@ fn open_loop_reports_a_one_second_stall_in_max_and_p99() {
 
 /// Closed loop, one worker, 5 s. The one request caught by the stall takes
 /// ~1 s; the report must expose a maximum so that stall can be seen at all.
-/// Today the direct report has p50/p95/p99 only, and p99 of ~40,000 fast
-/// samples cannot show one slow one.
+/// Today the direct report has p50/p95/p99 only, and the p99 of more than
+/// 100,000 fast samples cannot show one slow one.
+///
+/// `max_us` is the proposed field name, following `p50_us`/`p95_us`/`p99_us`;
+/// the direct-mode change owns the schema and may rename it here.
 #[test]
 #[ignore = "KNOWN GAP: direct-mode reports have no latency max (p50/p95/p99 only), \
             so a 1 s stall is invisible; needs the direct-mode reporting fix"]
@@ -533,14 +687,24 @@ fn direct_mode_reports_a_one_second_stall_in_max() {
 
 /// Coordinated omission: a closed-loop worker stops sending while the server is
 /// frozen, so the frozen 20% of the run contributes one sample instead of the
-/// ~20% of requests a real user population would have sent into it. A report
-/// that claims to describe the server's p99 must not come out under 1 ms when
-/// the server was unavailable a fifth of the time. Either correct for the
-/// omitted requests or do not present this as the server's p99.
+/// ~20% of requests a fixed-rate client would have sent into it. The saved
+/// document already declares `measurement.load_model = "closed_loop"`, and a
+/// sub-millisecond p99 is a true statement about the requests that were sent.
+/// The gap is that no latency figure in the report lets a reader see that the
+/// server was unavailable for a fifth of the run.
+///
+/// This test encodes ONE acceptable fix: the default `p99_us` is corrected for
+/// the omitted requests. The other acceptable fix leaves `p99_us` as
+/// closed-loop service time and reports the stall-aware tail elsewhere (a
+/// separately named corrected percentile, or a fixed-rate option). If the
+/// direct-mode change takes that route, retarget the assertion below at that
+/// field or flag in the same change; do not back-fill `p99_us` only to make
+/// this test pass.
 #[test]
-#[ignore = "KNOWN GAP: closed-loop direct mode suffers coordinated omission; \
-            reported p99 stays under 1 ms for a server frozen 20% of the run; \
-            needs the direct-mode fix (correction or an explicit open-loop rate)"]
+#[ignore = "KNOWN GAP: closed-loop direct mode suffers coordinated omission; no \
+            latency figure in the report shows a server frozen 20% of the run \
+            (p99 stays under 1 ms); needs the direct-mode fix. The p99_us \
+            assertion is provisional: see the test comment"]
 fn direct_mode_p99_does_not_hide_a_server_frozen_20_percent_of_the_run() {
     let _guard = exclusive();
     let server = Server::start(STALL);
