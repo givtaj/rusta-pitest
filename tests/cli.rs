@@ -442,6 +442,10 @@ fn timeout_while_reading_the_response_body_is_a_failed_attempt() {
     });
     let output = run(&["get", &server.url, "--timeout-ms", "100"]);
     let requests = server.finish();
+    assert!(
+        String::from_utf8_lossy(&output.stdout)
+            .starts_with("FAIL — GET / timed out (expected 2xx)\n")
+    );
     assert_report(
         &output,
         1,
@@ -466,6 +470,10 @@ fn truncated_response_body_is_a_transport_error_without_a_completed_status() {
     });
     let output = run(&["get", &server.url]);
     let requests = server.finish();
+    assert!(
+        String::from_utf8_lossy(&output.stdout)
+            .starts_with("FAIL — GET / failed with a transport error (expected 2xx)\n")
+    );
     assert_report(
         &output,
         1,

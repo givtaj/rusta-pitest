@@ -248,6 +248,11 @@ fn post_report_preserves_config_metrics_and_build_metadata_without_request_secre
     assert!(requests.iter().all(|request| request.method == "POST"
         && request.path == "/submit?token=query-secret"
         && request.body == body.as_bytes()));
+    assert!(
+        output
+            .stdout
+            .starts_with(b"Mode: HTTP/1.1, fixed request count, closed loop\n")
+    );
     assert!(String::from_utf8_lossy(&output.stdout).contains("Succeeded: 3"));
     assert!(String::from_utf8_lossy(&output.stderr).contains("JSON report: result.json"));
     assert_eq!(directory.files(), ["result.json"]);
@@ -625,9 +630,36 @@ fn benchmarks_without_output_keep_the_working_directory_empty() {
     let output = run(&directory.0, &["get", &server.url], "");
     assert_eq!(server.finish().len(), 1);
     assert_exit(&output, 0);
+    assert!(
+        String::from_utf8_lossy(&output.stdout)
+            .starts_with("PASS — GET / returned 200 (expected 2xx)\n")
+    );
     assert!(String::from_utf8_lossy(&output.stdout).contains("Succeeded: 1"));
     assert!(!String::from_utf8_lossy(&output.stderr).contains("JSON report:"));
     assert!(directory.files().is_empty());
+}
+
+#[test]
+fn single_request_verdict_uses_the_requested_status_and_displays_only_the_path() {
+    let directory = TempDir::new();
+    let server = Server::start(|_, stream| respond(stream, 503));
+    let url = format!("{}/health?token=query-marker#fragment-marker", server.url);
+    for (expected, exit, verdict) in [("503", 0, "PASS"), ("200", 1, "FAIL")] {
+        let output = run(
+            &directory.0,
+            &["post", &url, "--requests", "1", "--expect-status", expected],
+            "",
+        );
+        assert_exit(&output, exit);
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .next()
+                .unwrap(),
+            format!("{verdict} — POST /health returned 503 (expected {expected})"),
+        );
+    }
+    assert_eq!(server.finish().len(), 2);
 }
 
 #[test]

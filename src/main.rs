@@ -141,7 +141,19 @@ async fn run(cli: Cli, out: &mut impl Write) -> io::Result<ExitCode> {
         Ok(file) => file,
         Err(code) => return Ok(code),
     };
-    finish_request(bench::run(method, options, json).await, file, out)
+    let single_check =
+        (options.run.requests == 1 && options.run.duration_secs.is_none()).then(|| {
+            (
+                method.clone(),
+                options.url.path().to_owned(),
+                options.run.expect_status,
+            )
+        });
+    let result = bench::run(method, options, json).await;
+    if let (Ok(report), Some((method, path, expected))) = (&result, single_check) {
+        report.print_verdict(out, &method, &path, expected)?;
+    }
+    finish_request(result, file, out)
 }
 
 fn finish_request(
