@@ -28,10 +28,13 @@
   arrival. Trial counts add `cancelled`, the started requests still running at
   the trial's drain bound (its HTTP timeout plus one second), with reason
   `drain_timeout`, and `started` is `completed + cancelled`. The plan budget
-  now includes each trial's start-lag allowance and drain margin.
+  now includes each trial's start-lag allowance and drain margin. Warmup and
+  sustained trials follow the same lateness and catch-up rules as workloads;
+  capacity reports have no `late_policy` field, so the tool version identifies
+  the change.
 - Report schema versions stay at 2 for workload reports and 1 for capacity
-  reports: the changes above add a count or change the `late_policy` value,
-  and are listed here.
+  reports: the changes above add a count, change the `late_policy` value, or
+  change which unsent reason a refusal gets, and are listed here.
 
 ## 0.1.0-alpha.11 — First Signal
 

@@ -129,6 +129,15 @@ impl Plan {
     }
 }
 
+/// Keep the error name a burst gives for a failed task.
+fn capacity_error(error: String) -> String {
+    if error == "workload_task_failed" {
+        "capacity_task_failed".into()
+    } else {
+        error
+    }
+}
+
 fn valid_levels(levels: &[u32], limit: u32) -> bool {
     (1..=MAX_LEVELS).contains(&levels.len())
         && levels[0] > 0
@@ -353,14 +362,7 @@ impl Runner<'_> {
             &mut self.interrupt,
         )
         .await
-        // Keep the error name a burst gives for a failed task.
-        .map_err(|error| {
-            if error == "workload_task_failed" {
-                "capacity_task_failed".to_owned()
-            } else {
-                error
-            }
-        })?;
+        .map_err(capacity_error)?;
         if run.signal_failed {
             return Err("capacity_interrupt_handler_unavailable".into());
         }
@@ -632,24 +634,47 @@ mod tests {
     #[test]
     fn the_budget_counts_each_fixed_rate_trials_allowance_and_drain_margin() {
         // Warmup, 12 sustained levels and 2 confirmations are 15 fixed-rate
-        // trials, each adding its 1 ms allowance and the 1 s drain margin.
-        let plan = |sustained_ms: u64| -> Plan {
+        // trials, each adding its allowance and the 1 s drain margin to
+        // 1,000 + 14 x sustained + 18 x 100 ms.
+        let plan = |sustained_ms: u64, allowance_ms: u64| -> Plan {
             serde_json::from_value(json!({
                 "capacity_version": 1, "operation": "read", "actor": {},
                 "request": {"method": "GET", "path": "/ready"},
                 "warmup": {"duration_ms": 1000, "rate_per_sec": 1},
                 "sustained": {"duration_ms": sustained_ms, "rates_per_sec": (1..=12).collect::<Vec<u32>>()},
                 "bursts": {"sizes": [1]},
-                "max_in_flight": 1, "timeout_ms": 100, "max_start_lag_ms": 1,
+                "max_in_flight": 1, "timeout_ms": 100, "max_start_lag_ms": allowance_ms,
             }))
             .unwrap()
         };
-        // 1,000 + 14 × 84,000 + 18 × 100 + 15 × 1,001 = 1,193,815 ms.
-        plan(84_000).validate().unwrap();
-        // 1,207,815 ms; without the allowance and margin it would be 1,192,800.
+        for (sustained_ms, allowance_ms, accepted) in [
+            // 1,193,815 ms.
+            (84_000, 1, true),
+            // 1,207,815 ms; 1,192,800 without the allowance and margin.
+            (85_000, 1, false),
+            // 1,186,815 ms.
+            (83_500, 1, true),
+            // 1,201,800 ms; 1,186,800 without the allowance, and 1,199,800
+            // if only 14 trials were counted.
+            (83_500, 1_000, false),
+        ] {
+            assert_eq!(
+                plan(sustained_ms, allowance_ms).validate().err(),
+                (!accepted).then(|| "capacity_total_budget_exceeded".to_owned()),
+                "{sustained_ms} ms trials with a {allowance_ms} ms allowance"
+            );
+        }
+    }
+
+    #[test]
+    fn a_failed_engine_task_keeps_the_capacity_error_name() {
         assert_eq!(
-            plan(85_000).validate().unwrap_err(),
-            "capacity_total_budget_exceeded"
+            capacity_error("workload_task_failed".into()),
+            "capacity_task_failed"
+        );
+        assert_eq!(
+            capacity_error("capacity_interrupt_handler_unavailable".into()),
+            "capacity_interrupt_handler_unavailable"
         );
     }
 }

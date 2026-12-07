@@ -375,9 +375,11 @@ An offer that finds no free client slot or actor becomes `unsent: capacity`
 or `actor_busy`. After a generator pause, the overdue offers start back to
 back. Once that catch-up has started an offer more than 5 ms late in a group,
 the group's later refusals are `unsent: scheduler_late` until no offer is
-overdue, because the burst took those slots. If the catch-up started nothing
-in the group, its slots were already full on schedule, and its refusals keep
-`capacity` or `actor_busy`. Requests started in a catch-up still hold their
+overdue: the pause made that burst, so its refusals are attributed to the
+generator, even the few that would also have been refused on time. If the
+catch-up started nothing in the group, the burst took none of its slots, and
+its refusals keep `capacity` or `actor_busy`. Requests started in a catch-up
+still hold their
 slots after it ends, and on-time offers refused then are `capacity`. The
 schedule never slides to accommodate slow responses. A sequence child's
 scheduled timestamp is the original sequence offer, so its start lag and
@@ -566,12 +568,12 @@ are diagnostic. The same HTTP client is reused across all trials.
 Each sustained trial offers a fixed request rate over its arrival window.
 Sustained trials and warmup run on the `workload run` scheduler, so the same
 rules apply: an offer is skipped as late only when it cannot start within
-`max_start_lag_ms`, and an offer refused after a catch-up has started offers
-more than 5 ms late is `scheduler_late`, not `capacity`. Any free client slot
-takes an arrival. Late offers and offers without a client slot
+`max_start_lag_ms`, and an offer refused during a catch-up that has started
+offers more than 5 ms late is `scheduler_late`, not `capacity`. Any free client
+slot takes an arrival. Late offers and offers without a client slot
 count as unsent and fail the trial. Check those reasons when a trial fails:
 `scheduler_late` means the generator fell behind its schedule, and `capacity`
-means every client slot was busy on schedule. A burst
+means every client slot was busy when the offer came due. A burst
 releases its client tasks from a shared start gate and sends one request
 per task. Actual starts can differ by scheduler and network timing. Each
 trial drains before the next one starts. Ctrl-C stops further admission
@@ -598,7 +600,7 @@ HTTP status, and failure or unsent reasons. `cancelled` counts started
 requests still running when a warmup or sustained trial's drain bound, its
 HTTP timeout plus one second after the arrival window, expired. It is
 normally 0, because each request ends under its own timeout first, and bursts
-always report 0. Their reason is `drain_timeout`. `started` is
+always report 0. Cancelled requests have reason `drain_timeout`. `started` is
 `completed + cancelled`. HTTP status counts
 include any observed status, including a status received before a response
 body failed.

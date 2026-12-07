@@ -1332,11 +1332,12 @@ async fn drive(
     let mut next_task = 0u64;
     let mut capture_incomplete = interrupted;
     // Groups whose catch-up has started an offer more than `CATCH_UP_LAG`
-    // behind schedule, kept until no offer is overdue. That burst took the
-    // group's slots and actors, so a refusal in the group was caused by the
-    // generator's pause, not the target or the plan's sizing. A group that
-    // started nothing late had its slots full on schedule too: starts are the
-    // only thing that fills them, and slots and actors belong to one group.
+    // behind schedule, kept until no offer is overdue. The pause made that
+    // burst, so the group's refusals in the meantime are attributed to the
+    // generator, not the target or the plan's sizing, even the few that would
+    // also have been refused on time. A group whose catch-up started nothing
+    // keeps `capacity` and `actor_busy`: the burst took none of its slots, and
+    // slots and actors belong to one group.
     let mut catch_up_groups = BTreeSet::<String>::new();
     loop {
         let now = Instant::now();
@@ -2347,6 +2348,44 @@ mod tests {
                 "case {case}: {lag}"
             );
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_actor_refusal_during_catch_up_is_scheduler_late() {
+        // Four actors in turn and four slots, each request held 1,000 ms, one
+        // offer every 10 ms. After a 150 ms pause, offers 1-5 are past the
+        // 100 ms allowance, and offers 6, 7 and 9 start late on free actors.
+        // Offer 8 finds its actor busy (a0, held by offer 0) with a slot
+        // still free, and offers 10-15 find no slot. Offers 16-59 come on time.
+        let mut value = minimal_value();
+        let actors: Vec<_> = (0..4).map(|index| format!("a{index}")).collect();
+        value["actors"] = actors
+            .iter()
+            .map(|name| (name.clone(), json!({})))
+            .collect();
+        value["groups"] = json!({"slow":{"actors":actors,"max_in_flight":4,"requests":["read"]}});
+        value["max_in_flight"] = json!(4);
+        value["max_start_lag_ms"] = json!(100);
+        value["drain_timeout_ms"] = json!(2000);
+        value["phases"] = json!([{"name":"actors","duration_ms":600,"rates":{"slow":100}}]);
+        let report =
+            run_with_pause(&value, Duration::from_millis(5), Duration::from_millis(150)).await;
+        let counts = &report["counts"];
+        let reason = |name: &str| counts["reasons"][name].as_u64().unwrap_or(0);
+        assert_eq!(
+            (counts["offered"].as_u64(), counts["started"].as_u64()),
+            (Some(60), Some(4)),
+            "{counts}"
+        );
+        assert_eq!(
+            (
+                reason("scheduler_late"),
+                reason("capacity"),
+                reason("actor_busy")
+            ),
+            (12, 44, 0),
+            "{counts}"
+        );
     }
 
     #[tokio::test(start_paused = true)]
