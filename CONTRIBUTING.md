@@ -40,6 +40,14 @@ additionally audit the lockfile with `cargo-audit` 0.22.2 and
 `cargo audit --deny warnings` and verify extracted artifacts on each supported
 target. See the [release policy](docs/release-policy.md).
 
+`tests/calibration.rs` checks reported numbers against loopback fixture servers
+in real time: offer accuracy at 100 and 1,000 offers/s, a fixed 20 ms delay, and
+a 1 s stall in open-loop, closed-loop and `--rate` runs. It takes about 30 s.
+These tests run on the wall clock; on a machine that is busy with other builds
+they can fail, so rerun them on a quiet machine before treating a failure as a
+regression. Do not loosen a tolerance or ignore a test without saying why in
+the same pull request.
+
 ## Pull requests and bug reports
 
 Open a pull request against `main` describing the problem, resulting behavior,
