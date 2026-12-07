@@ -217,6 +217,18 @@ fn cli(args: &[&str], tmp: &TempDir) -> Command {
     command
 }
 
+/// Kills the child if the test fails before it is waited for.
+struct KillOnDrop(Option<Child>);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
 fn wait(mut child: Child) -> Output {
     let deadline = Instant::now() + Duration::from_secs(8);
     while child.try_wait().unwrap().is_none() {
@@ -340,7 +352,7 @@ fn direct_runs_report_the_maximum_and_a_success_only_latency() {
     let server_calls = Arc::clone(&calls);
     let server = Server::start(move |_, stream| {
         if server_calls.fetch_add(1, Ordering::SeqCst) == 3 {
-            thread::sleep(Duration::from_millis(400));
+            thread::sleep(Duration::from_millis(1500));
             respond(stream, "500 Internal Server Error");
         } else {
             respond(stream, "200 OK");
@@ -361,9 +373,9 @@ fn direct_runs_report_the_maximum_and_a_success_only_latency() {
     server.finish();
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     let text = stdout(&output);
-    assert!(latency_ms(&text, "Latency:", "max") >= 400.0, "{text}");
+    assert!(latency_ms(&text, "Latency:", "max") >= 1500.0, "{text}");
     assert!(
-        latency_ms(&text, "Success latency:", "max") < 400.0,
+        latency_ms(&text, "Success latency:", "max") < 1500.0,
         "{text}"
     );
     assert!(
@@ -375,9 +387,9 @@ fn direct_runs_report_the_maximum_and_a_success_only_latency() {
 
     let metrics = &dir.report()["runs"][0]["report"]["metrics"];
     assert_eq!(metrics["latency"]["samples"], 10);
-    assert!(metrics["latency"]["max_us"].as_u64().unwrap() >= 400_000);
+    assert!(metrics["latency"]["max_us"].as_u64().unwrap() >= 1_500_000);
     assert_eq!(metrics["success_latency"]["samples"], 9);
-    assert!(metrics["success_latency"]["max_us"].as_u64().unwrap() < 400_000);
+    assert!(metrics["success_latency"]["max_us"].as_u64().unwrap() < 1_500_000);
     for latency in [&metrics["latency"], &metrics["success_latency"]] {
         assert!(latency["p99_us"].as_u64() <= latency["max_us"].as_u64());
     }
@@ -399,7 +411,7 @@ fn rate_runs_fixed_arrivals_through_the_open_loop_engine() {
             "--duration-secs",
             "1",
             "-c",
-            "4",
+            "20",
         ],
         &dir,
     );
@@ -407,7 +419,7 @@ fn rate_runs_fixed_arrivals_through_the_open_loop_engine() {
     let text = stdout(&output);
     let report = dir.report();
     let (started, unsent) = rate_counts(&report, 20, &requests);
-    // Only this client's own scheduling may skip an offer to an instant server.
+    // Each offer has its own slot, so only this client's own scheduling can leave one unsent.
     for reason in report["counts"]["reasons"].as_object().unwrap().keys() {
         assert!(
             ["passed", "scheduler_late"].contains(&reason.as_str()),
@@ -424,7 +436,7 @@ fn rate_runs_fixed_arrivals_through_the_open_loop_engine() {
     for line in [
         "Mode: HTTP/1.1, fixed rate, open loop",
         &format!("GET {base}/rated (query redacted)"),
-        "Requested rate: 20 /s for 1 s, at most 4 in flight",
+        "Requested rate: 20 /s for 1 s, at most 20 in flight",
         &format!("Offered: 20 | Started: {started} | Unsent: {unsent}"),
     ] {
         assert!(has_line(&text, line), "{line:?} in {text}");
@@ -443,7 +455,7 @@ fn rate_runs_fixed_arrivals_through_the_open_loop_engine() {
     assert_eq!(report["kind"], "workload");
     assert_eq!(report["measurement"]["load_model"], "fixed_arrival");
     assert_eq!(report["direct"]["rate_per_sec"], 20);
-    assert_eq!(report["direct"]["max_in_flight"], 4);
+    assert_eq!(report["direct"]["max_in_flight"], 20);
     assert_eq!(report["direct"]["url"], format!("{base}/rated"));
     assert_eq!(report["direct"]["query_redacted"], true);
     // Query values stay out of the terminal and the saved report.
@@ -594,21 +606,23 @@ fn rate_stages_owner_only_files_and_removes_them_when_terminated() {
             respond(stream, "200 OK");
         });
         let dir = TempDir::new();
-        let child = cli(
-            &[
-                "post",
-                &format!("{}/slow?token=QUERYMARK", server.url),
-                "--json",
-                r#"{"password":"BODYMARK"}"#,
-                "--rate",
-                "2",
-                "--duration-secs",
-                "4",
-            ],
-            &dir,
-        )
-        .spawn()
-        .unwrap();
+        let mut child = KillOnDrop(Some(
+            cli(
+                &[
+                    "post",
+                    &format!("{}/slow?token=QUERYMARK", server.url),
+                    "--json",
+                    r#"{"password":"BODYMARK"}"#,
+                    "--rate",
+                    "2",
+                    "--duration-secs",
+                    "4",
+                ],
+                &dir,
+            )
+            .spawn()
+            .unwrap(),
+        ));
         let deadline = Instant::now() + Duration::from_secs(5);
         let staged = loop {
             let staged = dir.staged();
@@ -623,10 +637,13 @@ fn rate_stages_owner_only_files_and_removes_them_when_terminated() {
         assert_eq!(mode(&staged.join("plan.json")), 0o600, "{signal}");
         assert_eq!(mode(&staged.join("body.json")), 0o600, "{signal}");
 
-        let pid = child.id().to_string();
-        let killed = Command::new("kill").args([signal, &pid]).status().unwrap();
+        let pid = child.0.as_ref().unwrap().id().to_string();
+        let killed = Command::new("kill")
+            .args([signal, &pid])
+            .status()
+            .expect("this test needs the kill command");
         assert!(killed.success(), "{signal}");
-        let output = wait(child);
+        let output = wait(child.0.take().unwrap());
         server.finish();
         assert_ne!(output.status.code(), Some(0), "{signal}: {output:?}");
         assert!(
@@ -651,12 +668,12 @@ fn invalid_rate_options_fail_before_connecting() {
         (
             vec!["get", &url, "--rate", "0", "--duration-secs", "1"],
             2,
-            "--rate",
+            "is not in 1..=2000",
         ),
         (
             vec!["get", &url, "--rate", "2001", "--duration-secs", "1"],
             2,
-            "--rate",
+            "is not in 1..=2000",
         ),
         (
             vec!["get", &url, "--rate", "10", "-n", "5"],

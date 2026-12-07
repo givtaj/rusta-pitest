@@ -490,17 +490,20 @@ The terminal shows a short summary; `--output` saves the full workload report
 with a `direct` object describing the request. The summary prints one latency
 line over all completed attempts, failures included, with no success-only line
 or status-code counts; per-request status codes are in the `--output` report's
-evidence records, which are bounded and count any records they drop. Ctrl-C drains in-flight requests and still prints a
-summary and saves a report marked `interrupted: true`, which never passes.
+evidence records, which are bounded and count any records they drop. Ctrl-C
+drains in-flight requests and still prints a summary and saves a report marked
+`interrupted: true`, which never passes.
 
 URL credentials are rejected. The query is re-encoded as name=value pairs: `+` is
 sent as `%20` and every character outside `A-Z a-z 0-9 - . _ ~` is
 percent-escaped, so a server that reads or signs the raw query string sees a
-different request line than without `--rate`. Bare flags, empty pairs, empty
-names and non-UTF-8 escapes are refused. `--rate` stages the query values and
+different request line than without `--rate`. Existing escapes are decoded and
+written again, so hex digits come out upper-case and escapes of unreserved
+characters are removed. Bare flags, empty pairs, empty names, malformed `%`
+escapes and non-UTF-8 escapes are refused. `--rate` stages the query values and
 the JSON body in an owner-only temporary directory for the length of the run
-and removes it on exit, Ctrl-C, SIGTERM and SIGHUP; a hard kill can leave it
-behind.
+and removes it on exit, Ctrl-C, SIGTERM and SIGHUP; a hard kill, or a Ctrl-C in
+the first few milliseconds of start-up, can leave it behind.
 
 These limits are checked before any request is sent:
 

@@ -13,8 +13,10 @@
   immediately (refused or reset connections) can use most of the budget, as in
   duration mode; a run with many transport errors may end early with few
   successful samples.
-- Direct reports print the exact maximum latency and a success-only latency
-  line. JSON adds `latency.max_us` and a `success_latency` object.
+- Closed-loop direct reports (without `--rate`) print the exact maximum
+  latency and a success-only latency line. JSON adds `latency.max_us` and a
+  `success_latency` object. Runs with `--rate` print one latency line that
+  includes failures.
 
 ## 0.1.0-alpha.11 — First Signal
 

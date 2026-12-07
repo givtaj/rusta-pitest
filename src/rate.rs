@@ -20,7 +20,8 @@ use crate::{
 /// Request slots for --rate. Each slot is one workload actor that holds at
 /// most one request, and arrivals are assigned to the slots in turn.
 pub const MAX_IN_FLIGHT: u16 = 128;
-/// The highest rate the open-loop engine is shown to hold on CI.
+/// Matches the engine cap the scheduler fix sets (workload::MAX_RATE, 2,000).
+/// The engine on this branch still accepts 10,000 but does not hold high rates.
 pub const MAX_RATE: u32 = 2_000;
 /// Limits the workload engine enforces, checked here so errors name the option.
 const MAX_DURATION_SECS: u32 = 3_600;
@@ -32,7 +33,8 @@ const OPERATION: &str = "direct";
 ///
 /// On Unix the directory is owner-only (0700) and its files are 0600. It is
 /// removed when the run ends normally, on Ctrl-C, on SIGTERM and on SIGHUP; a
-/// SIGKILL or a crash can leave it behind.
+/// SIGKILL, a crash, or a Ctrl-C in the first few milliseconds of start-up can
+/// leave it behind.
 struct PlanDir(PathBuf);
 
 impl PlanDir {
@@ -130,8 +132,8 @@ fn check_query(url: &Url) -> Result<(), String> {
         Ok(())
     } else {
         Err(
-            "--rate cannot send this query unchanged (it needs name=value pairs in valid UTF-8); \
-             drop --rate or use a workload plan"
+            "--rate cannot send this query unchanged (it needs name=value pairs with \
+             well-formed escapes in valid UTF-8); drop --rate or use a workload plan"
                 .into(),
         )
     }
@@ -265,7 +267,9 @@ pub async fn run(method: Method, options: Options, json: Option<String>) -> Resu
     )?;
     let base_url = Url::parse(&format!("{}/", url.origin().ascii_serialization()))
         .map_err(|_| "--rate needs a URL with an HTTP origin")?;
-    // Watch before staging, so no signal can arrive between the two.
+    // Watch before staging, so SIGTERM and SIGHUP cannot arrive between the two.
+    // Ctrl-C is handled by the engine, which starts listening a few milliseconds
+    // after staging.
     let termination = Termination::watch()?;
     let directory = PlanDir::create().map_err(|_| "cannot create a temporary plan directory")?;
     if let Some(body) = &json {
@@ -375,7 +379,16 @@ pub fn print(report: &Value, out: &mut impl Write) -> io::Result<()> {
     let rates = &report["rates"];
     let rate = |key: &str| rates[key].as_f64().unwrap_or(0.0);
     let interrupted = report["interrupted"] == true;
+    // The engine's elapsed time includes the drain, so the interruption is
+    // timed by the offers that fell due before it.
     let elapsed = report["elapsed_secs"].as_f64().unwrap_or(0.0);
+    let cancelled = reason("run_cancelled");
+    let requested = direct["rate_per_sec"].as_f64().unwrap_or(0.0);
+    let offering_secs = if requested > 0.0 {
+        count("offered").saturating_sub(cancelled) as f64 / requested
+    } else {
+        0.0
+    };
 
     writeln!(out, "Mode: HTTP/1.1, fixed rate, open loop")?;
     writeln!(
@@ -394,11 +407,18 @@ pub fn print(report: &Value, out: &mut impl Write) -> io::Result<()> {
         "Requested rate: {} /s for {} s, at most {} in flight",
         direct["rate_per_sec"], direct["duration_secs"], direct["max_in_flight"]
     )?;
-    if interrupted {
+    if interrupted && cancelled > 0 {
         writeln!(
             out,
-            "Interrupted after {elapsed:.1} s: {} offers were cancelled before they were due.",
-            reason("run_cancelled")
+            "Interrupted about {offering_secs:.1} s into the {} s window: {cancelled} offers were \
+             cancelled before they were due. The run ended after {elapsed:.1} s, including the drain.",
+            direct["duration_secs"]
+        )?;
+    } else if interrupted {
+        writeln!(
+            out,
+            "Interrupted after the last offer, while in-flight requests were finishing. The run \
+             ended after {elapsed:.1} s, including the drain."
         )?;
     }
     writeln!(
@@ -416,8 +436,8 @@ pub fn print(report: &Value, out: &mut impl Write) -> io::Result<()> {
         count("cancelled")
     )?;
     if interrupted {
-        let started = if elapsed > 0.0 {
-            format!("{:.2} /s", count("started") as f64 / elapsed)
+        let started = if offering_secs > 0.0 {
+            format!("{:.2} /s", count("started") as f64 / offering_secs)
         } else {
             "n/a".to_owned()
         };
@@ -465,7 +485,8 @@ pub fn print(report: &Value, out: &mut impl Write) -> io::Result<()> {
         writeln!(
             out,
             "Note: {failed} of {} completed attempts failed and are included above; --rate prints \
-             no success-only line. Per-request status and timing are in the --output report.",
+             no success-only line. Per-request status and timing are in the evidence records \
+             of a report saved with --output; the records are bounded.",
             count("passed") + failed
         )?;
     }
@@ -686,22 +707,26 @@ mod tests {
 
     #[test]
     fn an_interrupted_run_says_so() {
+        let direct = |duration_secs: u32| {
+            json!({"method": "GET", "url": "http://127.0.0.1:1/x", "query_redacted": false,
+                "rate_per_sec": 5, "duration_secs": duration_secs, "max_in_flight": 128})
+        };
         let text = printed(&report(
             json!({"offered": 150, "started": 11, "completed": 11, "passed": 11, "failed": 0,
                 "cancelled": 0, "unsent": 139, "reasons": {"passed": 11, "run_cancelled": 139}}),
-            json!({"interrupted": true, "elapsed_secs": 2.2,
-                "rates": {"offered_per_sec": 5.0, "started_per_sec": 0.37, "completed_per_sec": 5.0}}),
+            json!({"interrupted": true, "elapsed_secs": 2.4, "direct": direct(30),
+                "rates": {"offered_per_sec": 5.0, "started_per_sec": 0.37, "completed_per_sec": 4.58}}),
         ));
-        assert!(
-            text.contains(
-                "Interrupted after 2.2 s: 139 offers were cancelled before they were due."
-            ),
-            "{text}"
-        );
-        assert!(
-            text.contains("Start rate while running: 5.00 /s (requested 20 /s)"),
-            "{text}"
-        );
+        for line in [
+            "Interrupted about 2.2 s into the 30 s window: 139 offers were cancelled before they \
+             were due. The run ended after 2.4 s, including the drain.",
+            "Start rate while running: 5.00 /s (requested 5 /s)",
+        ] {
+            assert!(
+                text.lines().any(|candidate| candidate == line),
+                "{line:?} in {text}"
+            );
+        }
         assert!(text.ends_with("Verdict: FAIL (interrupted)\n"), "{text}");
         for absent in [
             "capacity",
@@ -711,6 +736,40 @@ mod tests {
         ] {
             assert!(!text.contains(absent), "{absent} in {text}");
         }
+
+        // A long drain must not lower the start rate or move the interruption.
+        let text = printed(&report(
+            json!({"offered": 15, "started": 5, "completed": 5, "passed": 5, "failed": 0,
+                "cancelled": 0, "unsent": 10, "reasons": {"passed": 5, "run_cancelled": 10}}),
+            json!({"interrupted": true, "elapsed_secs": 3.3, "direct": direct(3)}),
+        ));
+        for line in [
+            "Interrupted about 1.0 s into the 3 s window: 10 offers were cancelled before they \
+             were due. The run ended after 3.3 s, including the drain.",
+            "Start rate while running: 5.00 /s (requested 5 /s)",
+        ] {
+            assert!(
+                text.lines().any(|candidate| candidate == line),
+                "{line:?} in {text}"
+            );
+        }
+
+        // Ctrl-C during the final drain cancels no offers.
+        let text = printed(&report(
+            json!({"offered": 15, "started": 15, "completed": 15, "passed": 15, "failed": 0,
+                "cancelled": 0, "unsent": 0, "reasons": {"passed": 15}}),
+            json!({"interrupted": true, "elapsed_secs": 4.0, "direct": direct(3)}),
+        ));
+        assert!(
+            text.lines()
+                .any(|line| line.starts_with("Interrupted after the last offer")),
+            "{text}"
+        );
+        assert!(
+            text.contains("Start rate while running: 5.00 /s (requested 5 /s)"),
+            "{text}"
+        );
+        assert!(text.ends_with("Verdict: FAIL (interrupted)\n"), "{text}");
     }
 
     #[test]
