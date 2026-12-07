@@ -35,9 +35,9 @@ pub(crate) const MAX_RATE: u32 = 2_000;
 /// A fixed-rate trial's drain bound is its HTTP timeout plus this margin, so
 /// every admitted request ends under its own timeout first.
 pub(crate) const FIXED_RATE_DRAIN_MARGIN_MS: u64 = 1_000;
-/// An offer this far behind schedule means the generator itself paused.
-/// Healthy start lag on a loopback target was 1.5–2 ms at p95 and 2–8 ms at
-/// p99, so 5 ms rarely trips on an ordinary timer tick.
+/// An offer started this far behind schedule means the generator itself
+/// paused. Healthy start lag on a loopback target was 1.5–2 ms at p95 and
+/// 2–8 ms at p99, so 5 ms rarely trips on an ordinary timer tick.
 const CATCH_UP_LAG: Duration = Duration::from_millis(5);
 
 pub struct Options {
@@ -1331,10 +1331,13 @@ async fn drive(
     let mut tasks = JoinSet::<TaskResult>::new();
     let mut next_task = 0u64;
     let mut capture_incomplete = interrupted;
-    // Set when an offer starts more than `CATCH_UP_LAG` behind schedule, and
-    // kept until no offer is overdue. Offers refused in that time were refused
-    // because of the generator's pause, not the target or the plan's sizing.
-    let mut catching_up = false;
+    // Groups whose catch-up has started an offer more than `CATCH_UP_LAG`
+    // behind schedule, kept until no offer is overdue. That burst took the
+    // group's slots and actors, so a refusal in the group was caused by the
+    // generator's pause, not the target or the plan's sizing. A group that
+    // started nothing late had its slots full on schedule too: starts are the
+    // only thing that fills them, and slots and actors belong to one group.
+    let mut catch_up_groups = BTreeSet::<String>::new();
     loop {
         let now = Instant::now();
         let next = cursors
@@ -1344,7 +1347,7 @@ async fn drive(
             .min_by_key(|(_, cursor)| cursor.offset_ns())
             .map(|(index, cursor)| (index, origin + Duration::from_nanos(cursor.offset_ns())));
         if next.is_none_or(|(_, at)| at > now) {
-            catching_up = false;
+            catch_up_groups.clear();
         }
         // Every offer is due before the window end. Offers still pending at
         // that point are dispatched or marked late at once, by their own
@@ -1426,19 +1429,18 @@ async fn drive(
                     request.actor = free.clone();
                 }
                 let now = Instant::now();
-                catching_up |= now.saturating_duration_since(request.scheduled) > CATCH_UP_LAG;
                 // The start-lag allowance is the only rule that skips an offer
                 // for lateness, including across phase boundaries and the
                 // window end. A due backlog is caught up within it, so a late
-                // timer tick costs no offer. A slot or actor refusal during
-                // that catch-up is the generator's, so it is labeled late too.
+                // timer tick costs no offer.
                 let expired = now > request.start_by;
+                let caught_up = catch_up_groups.contains(&request.group);
                 let reason = if expired {
                     Some("scheduler_late")
                 } else if group_active.get(&request.group).copied().unwrap_or(0) >= plan.groups[&request.group].max_in_flight {
-                    Some(if catching_up { "scheduler_late" } else { "capacity" })
+                    Some(if caught_up { "scheduler_late" } else { "capacity" })
                 } else if actor_active.contains(&request.actor) {
-                    Some(if catching_up { "scheduler_late" } else { "actor_busy" })
+                    Some(if caught_up { "scheduler_late" } else { "actor_busy" })
                 } else {
                     None
                 };
@@ -1446,6 +1448,9 @@ async fn drive(
                     recorder.unsent(&request, 0, reason);
                     if request.sequence.is_some() { sequence_counts.unsent += 1; }
                 } else {
+                    if now.saturating_duration_since(request.scheduled) > CATCH_UP_LAG {
+                        catch_up_groups.insert(request.group.clone());
+                    }
                     if request.sequence.is_some() { sequence_counts.started += 1; }
                     *group_active.entry(request.group.clone()).or_default() += 1;
                     actor_active.insert(request.actor.clone());
@@ -2083,7 +2088,7 @@ mod tests {
             assert_eq!(counts["offered"], u64::from(MAX_RATE), "{counts}");
             if counts["started"] == counts["offered"] && counts["unsent"] == 0 {
                 if !attempts.is_empty() {
-                    // Shown with --nocapture, so retries on CI-like hosts are visible.
+                    // Only visible with --nocapture, as when checking it locally.
                     eprintln!("the ceiling test passed after failed attempts: {attempts:?}");
                 }
                 return;
@@ -2273,6 +2278,25 @@ mod tests {
         }
     }
 
+    /// Spawn a run, let it reach its timers, then stop its clock for `pause`.
+    /// A zero `settle` yields once, so only the offer at 0 ms is dispatched
+    /// before the pause; otherwise every offer due before `settle` is
+    /// dispatched on time first.
+    async fn run_with_pause(value: &Value, settle: Duration, pause: Duration) -> Value {
+        let options = options(value.clone());
+        let path = options.plan.clone();
+        let handle = tokio::spawn(run_with_executor(options, fake_http));
+        if settle.is_zero() {
+            tokio::task::yield_now().await;
+        } else {
+            tokio::time::sleep(settle).await;
+        }
+        tokio::time::advance(pause).await;
+        let report = handle.await.unwrap().unwrap();
+        std::fs::remove_file(path).unwrap();
+        report
+    }
+
     #[tokio::test(start_paused = true)]
     async fn refusals_during_catch_up_are_scheduler_late_and_on_time_refusals_stay_capacity() {
         // Four slots, each held for 1,000 ms, so no slot frees in the window.
@@ -2287,24 +2311,26 @@ mod tests {
         value["max_start_lag_ms"] = json!(200);
         value["drain_timeout_ms"] = json!(2000);
         value["phases"] = json!([{"name":"catch_up","duration_ms":300,"rates":{"slow":1000}}]);
-        // After a 150 ms pause, offers 1-3 take the free slots and 4-150 are
-        // refused while catching up, including the newest ones whose own lag
-        // is under 5 ms. Offers 151-299 are refused on time. Without the
-        // pause, every refusal is on time.
-        for (pause_ms, late, capacity, max_lag_ms) in [(150, 147, 149, 149.0), (0, 0, 296, 0.0)] {
-            let options = options(value.clone());
-            let path = options.plan.clone();
-            let handle = tokio::spawn(run_with_executor(options, fake_http));
-            tokio::task::yield_now().await;
-            tokio::time::advance(Duration::from_millis(pause_ms)).await;
-            let report = handle.await.unwrap().unwrap();
-            std::fs::remove_file(path).unwrap();
+        let ms = Duration::from_millis;
+        // 1. A 150 ms pause after the first offer: offers 1-3 start up to
+        //    149 ms late and take the free slots, so 4-150 are refused because
+        //    of the pause, including the newest ones whose own lag is under
+        //    5 ms. Offers 151-299 are refused on time.
+        // 2. No pause: every refusal is on time.
+        // 3. The slots fill on time, then the same pause: the catch-up starts
+        //    nothing, so its refusals would have happened on time too.
+        for (case, settle, pause, late, capacity, max_lag_ms) in [
+            (1, ms(0), ms(150), 147, 149, 149.0),
+            (2, ms(0), ms(0), 0, 296, 0.0),
+            (3, Duration::from_micros(3500), ms(150), 0, 296, 0.0),
+        ] {
+            let report = run_with_pause(&value, settle, pause).await;
             let counts = &report["counts"];
             let reason = |name: &str| counts["reasons"][name].as_u64().unwrap_or(0);
             assert_eq!(
                 (counts["offered"].as_u64(), counts["started"].as_u64()),
                 (Some(300), Some(4)),
-                "{counts}"
+                "case {case}: {counts}"
             );
             assert_eq!(
                 (
@@ -2313,20 +2339,76 @@ mod tests {
                     reason("actor_busy")
                 ),
                 (late, capacity, 0),
-                "{counts}"
+                "case {case}: {counts}"
             );
             let lag = report["metrics"]["start_lag"]["max_ms"].as_f64().unwrap();
-            assert!((max_lag_ms..=max_lag_ms + 1.0).contains(&lag), "{lag}");
+            assert!(
+                (max_lag_ms..=max_lag_ms + 1.0).contains(&lag),
+                "case {case}: {lag}"
+            );
         }
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_catch_up_in_one_group_does_not_relabel_refusals_in_another() {
+        // Both groups offer every 10 ms. The slow group's four slots fill on
+        // time and stay held; the canary answers in 1 ms. After a 150 ms
+        // pause the canary starts its 15 overdue offers, which cannot take the
+        // slow group's reserved slots, so the slow group's refusals stay
+        // capacity.
+        let mut value = minimal_value();
+        let slow: Vec<_> = (0..4).map(|index| format!("s{index}")).collect();
+        let canary: Vec<_> = (0..16).map(|index| format!("c{index}")).collect();
+        value["actors"] = slow
+            .iter()
+            .chain(&canary)
+            .map(|name| (name.clone(), json!({})))
+            .collect();
+        value["groups"] = json!({"slow":{"actors":slow,"max_in_flight":4,"requests":["read"]},
+            "canary":{"actors":canary,"max_in_flight":16,"requests":["read"]}});
+        value["max_in_flight"] = json!(20);
+        value["max_start_lag_ms"] = json!(200);
+        value["drain_timeout_ms"] = json!(2000);
+        value["phases"] =
+            json!([{"name":"two_groups","duration_ms":300,"rates":{"slow":100,"canary":100}}]);
+        let report = run_with_pause(
+            &value,
+            Duration::from_millis(45),
+            Duration::from_millis(150),
+        )
+        .await;
+        let counts = &report["counts"];
+        assert_eq!(
+            (counts["offered"].as_u64(), counts["started"].as_u64()),
+            (Some(60), Some(34)),
+            "{counts}"
+        );
+        assert_eq!(counts["reasons"]["capacity"], 26, "{counts}");
+        assert_eq!(counts["reasons"].get("scheduler_late"), None, "{counts}");
+        let lag = report["metrics"]["start_lag"]["max_ms"].as_f64().unwrap();
+        assert!((145.0..=146.0).contains(&lag), "{lag}");
+    }
+
     #[test]
-    fn rates_above_the_proven_ceiling_are_rejected() {
+    fn rates_above_the_accepted_ceiling_are_rejected() {
         let mut plan = plan();
         plan.phases[0].rates.insert("load".into(), MAX_RATE);
         validate(&plan).unwrap();
         plan.phases[0].rates.insert("load".into(), MAX_RATE + 1);
         assert_eq!(validate(&plan).unwrap_err(), "workload_rate_limit");
+    }
+
+    #[test]
+    fn the_start_lag_allowance_is_one_to_sixty_thousand_ms() {
+        let mut plan = plan();
+        for (allowance, accepted) in [(0, false), (1, true), (60_000, true), (60_001, false)] {
+            plan.max_start_lag_ms = allowance;
+            assert_eq!(
+                validate(&plan).err(),
+                (!accepted).then(|| "workload_configuration_limit".to_owned()),
+                "{allowance}"
+            );
+        }
     }
 
     fn minimal_value() -> Value {

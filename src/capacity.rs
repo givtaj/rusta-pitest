@@ -227,7 +227,9 @@ impl Trial {
 
     fn from_fixed_rate(level: u32, mut run: FixedRateRun) -> Self {
         // Keep capacity's name for offers that an interrupt left unsent.
-        if let Some(count) = run.reasons.remove("run_cancelled") {
+        if run.interrupted
+            && let Some(count) = run.reasons.remove("run_cancelled")
+        {
             *run.reasons.entry("run_interrupted".into()).or_default() += count;
         }
         Self {
@@ -350,7 +352,15 @@ impl Runner<'_> {
             &self.client,
             &mut self.interrupt,
         )
-        .await?;
+        .await
+        // Keep the error name a burst gives for a failed task.
+        .map_err(|error| {
+            if error == "workload_task_failed" {
+                "capacity_task_failed".to_owned()
+            } else {
+                error
+            }
+        })?;
         if run.signal_failed {
             return Err("capacity_interrupt_handler_unavailable".into());
         }
@@ -570,9 +580,8 @@ pub async fn run(options: CapacityOptions) -> Result<Value, String> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn fixed_rate_runs_keep_capacity_reason_names_and_count_cancelled_as_started() {
-        let run = FixedRateRun {
+    fn run(interrupted: bool) -> FixedRateRun {
+        FixedRateRun {
             offered: 10,
             completed: 5,
             passed: 4,
@@ -592,19 +601,55 @@ mod tests {
             success_max_us: 0,
             peak_in_flight: 2,
             elapsed: Duration::from_secs(1),
-            interrupted: true,
+            interrupted,
             signal_failed: false,
+        }
+    }
+
+    #[test]
+    fn fixed_rate_runs_keep_capacity_reason_names_and_count_cancelled_as_started() {
+        for interrupted in [true, false] {
+            let trial = Trial::from_fixed_rate(10, run(interrupted));
+            assert!(!trial.passed());
+            let report = trial.json("search", None, 10);
+            let counts = &report["counts"];
+            assert_eq!(counts["started"], 6);
+            assert_eq!(counts["cancelled"], 1);
+            assert_eq!(counts["failed"], 1);
+            // Only an interrupted trial renames the engine's run_cancelled.
+            let cancelled = if interrupted {
+                "run_interrupted"
+            } else {
+                "run_cancelled"
+            };
+            assert_eq!(
+                counts["reasons"],
+                json!({"drain_timeout": 1, cancelled: 3, "scheduler_late": 1, "timeout": 1})
+            );
+        }
+    }
+
+    #[test]
+    fn the_budget_counts_each_fixed_rate_trials_allowance_and_drain_margin() {
+        // Warmup, 12 sustained levels and 2 confirmations are 15 fixed-rate
+        // trials, each adding its 1 ms allowance and the 1 s drain margin.
+        let plan = |sustained_ms: u64| -> Plan {
+            serde_json::from_value(json!({
+                "capacity_version": 1, "operation": "read", "actor": {},
+                "request": {"method": "GET", "path": "/ready"},
+                "warmup": {"duration_ms": 1000, "rate_per_sec": 1},
+                "sustained": {"duration_ms": sustained_ms, "rates_per_sec": (1..=12).collect::<Vec<u32>>()},
+                "bursts": {"sizes": [1]},
+                "max_in_flight": 1, "timeout_ms": 100, "max_start_lag_ms": 1,
+            }))
+            .unwrap()
         };
-        let trial = Trial::from_fixed_rate(10, run);
-        assert!(!trial.passed());
-        let report = trial.json("search", None, 10);
-        let counts = &report["counts"];
-        assert_eq!(counts["started"], 6);
-        assert_eq!(counts["cancelled"], 1);
-        assert_eq!(counts["failed"], 1);
+        // 1,000 + 14 × 84,000 + 18 × 100 + 15 × 1,001 = 1,193,815 ms.
+        plan(84_000).validate().unwrap();
+        // 1,207,815 ms; without the allowance and margin it would be 1,192,800.
         assert_eq!(
-            counts["reasons"],
-            json!({"drain_timeout": 1, "run_interrupted": 3, "scheduler_late": 1, "timeout": 1})
+            plan(85_000).validate().unwrap_err(),
+            "capacity_total_budget_exceeded"
         );
     }
 }

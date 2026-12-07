@@ -371,15 +371,17 @@ Timers fire on millisecond ticks, so start lag of 1–2 ms is normal and
 allowances of a few milliseconds will skip arrivals. Reports name this policy
 `catch_up_within_start_lag_allowance` in `measurement.late_policy`.
 
-An on-time offer that finds no free client slot or actor becomes
-`unsent: capacity` or `actor_busy`. When the generator has fallen more than
-5 ms behind schedule, it starts the overdue offers back to back; an offer
-refused during that catch-up is recorded as `unsent: scheduler_late` instead,
-because the generator's pause caused the burst. Requests started in a catch-up
-still hold their slots after it ends, and on-time offers refused then are
-`capacity`. The schedule never slides to accommodate slow responses. A
-sequence child's scheduled timestamp is the original sequence offer, so its
-start lag and scheduled-to-terminal time include dependency wait.
+An offer that finds no free client slot or actor becomes `unsent: capacity`
+or `actor_busy`. After a generator pause, the overdue offers start back to
+back. Once that catch-up has started an offer more than 5 ms late in a group,
+the group's later refusals are `unsent: scheduler_late` until no offer is
+overdue, because the burst took those slots. If the catch-up started nothing
+in the group, its slots were already full on schedule, and its refusals keep
+`capacity` or `actor_busy`. Requests started in a catch-up still hold their
+slots after it ends, and on-time offers refused then are `capacity`. The
+schedule never slides to accommodate slow responses. A sequence child's
+scheduled timestamp is the original sequence offer, so its start lag and
+scheduled-to-terminal time include dependency wait.
 
 After the arrival window, in-flight requests and already admitted sequence
 continuations may finish within `drain_timeout_ms`. At that bound, active
@@ -395,7 +397,7 @@ total duration at most 24 hours, and rates at most 2000 arrivals/second/group.
 That ceiling is the highest rate the test suite checks in real time: with the
 HTTP call replaced by a stub, a debug build must start every offer at 2000/s
 within the default allowance in one of three one-second attempts. Short
-release runs on one machine also started every offer at 10,000/s against a
+release runs on one machine also left no offer late at 10,000/s against a
 loopback server, but the suite cannot show that on shared CI runners, so plans
 cannot ask for it.
 Timeout/drain limits are 1–300000 ms; the start-lag allowance is 1–60000 ms.
@@ -564,9 +566,9 @@ are diagnostic. The same HTTP client is reused across all trials.
 Each sustained trial offers a fixed request rate over its arrival window.
 Sustained trials and warmup run on the `workload run` scheduler, so the same
 rules apply: an offer is skipped as late only when it cannot start within
-`max_start_lag_ms`, and an offer refused while the generator catches up after
-falling more than 5 ms behind is `scheduler_late`, not `capacity`. Any free
-client slot takes an arrival. Late offers and offers without a client slot
+`max_start_lag_ms`, and an offer refused after a catch-up has started offers
+more than 5 ms late is `scheduler_late`, not `capacity`. Any free client slot
+takes an arrival. Late offers and offers without a client slot
 count as unsent and fail the trial. Check those reasons when a trial fails:
 `scheduler_late` means the generator fell behind its schedule, and `capacity`
 means every client slot was busy on schedule. A burst
@@ -596,7 +598,8 @@ HTTP status, and failure or unsent reasons. `cancelled` counts started
 requests still running when a warmup or sustained trial's drain bound, its
 HTTP timeout plus one second after the arrival window, expired. It is
 normally 0, because each request ends under its own timeout first, and bursts
-always report 0. `started` is `completed + cancelled`. HTTP status counts
+always report 0. Their reason is `drain_timeout`. `started` is
+`completed + cancelled`. HTTP status counts
 include any observed status, including a status received before a response
 body failed.
 

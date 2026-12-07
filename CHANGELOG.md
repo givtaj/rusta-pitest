@@ -10,10 +10,13 @@
   most rate × allowance, shown in `start_lag`. Workload reports name this
   policy `catch_up_within_start_lag_allowance` in `measurement.late_policy`
   (was `skip_expired_no_catch_up`).
-- An offer refused for a client slot or actor while the generator catches up
-  after falling more than 5 ms behind schedule is now `unsent: scheduler_late`
-  instead of `capacity` or `actor_busy`, because the generator's pause caused
-  that burst. On-time refusals keep their reasons.
+- After a generator pause, once the catch-up has started an offer more than
+  5 ms late in a group, that group's slot or actor refusals are
+  `unsent: scheduler_late` instead of `capacity` or `actor_busy` until no offer
+  is overdue, because the burst took those slots. On-time refusals, and
+  refusals when the group's slots were already full, keep their reasons.
+  Consumers that interpret `scheduler_late` should check
+  `measurement.late_policy`.
 - Accept at most 2,000 arrivals/second per workload group, down from 10,000.
   Higher rates fail validation with `workload_rate_limit`. A real-time test
   checks that the scheduler, with the HTTP call replaced by a stub, starts
@@ -23,9 +26,9 @@
 - `workload capacity` sustained trials and warmup run on the `workload run`
   scheduler instead of a separate copy, and any free client slot takes an
   arrival. Trial counts add `cancelled`, the started requests still running at
-  the trial's drain bound (its HTTP timeout plus one second), and `started` is
-  `completed + cancelled`. The plan budget now includes each trial's start-lag
-  allowance and drain margin.
+  the trial's drain bound (its HTTP timeout plus one second), with reason
+  `drain_timeout`, and `started` is `completed + cancelled`. The plan budget
+  now includes each trial's start-lag allowance and drain margin.
 - Report schema versions stay at 2 for workload reports and 1 for capacity
   reports: the changes above add a count or change the `late_policy` value,
   and are listed here.
