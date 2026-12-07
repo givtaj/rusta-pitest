@@ -459,7 +459,8 @@ impl Report {
             writeln!(
                 out,
                 "Note: closed-loop percentiles hide server stalls (coordinated omission); \
-                 check max, and use --rate for latency work."
+                 check max. For latency work, rerun with get, post or target and \
+                 --rate PER_SEC --duration-secs N."
             )?;
         }
         Ok(())

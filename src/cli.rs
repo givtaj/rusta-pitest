@@ -190,12 +190,13 @@ pub struct RunOptions {
     /// Send requests for this many seconds, then finish in-flight requests
     #[arg(long, conflicts_with = "requests", value_parser = clap::value_parser!(u32).range(1..))]
     pub duration_secs: Option<u32>,
-    /// Maximum concurrent requests (default 1; with --rate, the in-flight cap, default 128, at most 128)
+    /// Maximum concurrent requests (default 1); with --rate, the number of request slots (default and maximum 128)
     #[arg(short = 'c', long, value_parser = clap::value_parser!(u16).range(1..))]
     pub concurrency: Option<u16>,
     /// Start requests at this fixed rate per second (open loop), whatever the
-    /// server's speed; recommended for latency work. Requires --duration-secs
-    #[arg(long, requires = "duration_secs", conflicts_with = "requests", value_name = "PER_SEC", value_parser = clap::value_parser!(u32).range(1..=10_000))]
+    /// server's speed; recommended for latency work. Requires --duration-secs;
+    /// rates near 100/s and above may currently lose offers to client scheduling
+    #[arg(long, requires = "duration_secs", conflicts_with = "requests", value_name = "PER_SEC", value_parser = clap::value_parser!(u32).range(1..=i64::from(crate::rate::MAX_RATE)))]
     pub rate: Option<u32>,
     /// Per-request timeout, including the full response body
     #[arg(long, default_value_t = 5000, value_parser = clap::value_parser!(u32).range(1..))]

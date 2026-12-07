@@ -2,11 +2,17 @@
 
 ## Unreleased
 
-- `get`, `post`, and `target` accept `--rate PER_SEC` with `--duration-secs`
-  to start requests on a fixed schedule through the open-loop workload engine.
-  Use it for latency work: closed-loop percentiles hide server stalls.
+- `get`, `post`, and `target` accept `--rate PER_SEC` (1 to 2,000) with
+  `--duration-secs` to start requests on a fixed schedule through the open-loop
+  workload engine. Use it for latency work: closed-loop percentiles hide server
+  stalls. Rates of roughly 100 per second and above can currently lose offers to
+  client scheduling.
 - Count runs share one request budget across workers. A slow connection no
   longer strands its share of the requests while other workers sit idle.
+  Workers no longer get equal shares, so a worker whose requests fail
+  immediately (refused or reset connections) can use most of the budget, as in
+  duration mode; a run with many transport errors may end early with few
+  successful samples.
 - Direct reports print the exact maximum latency and a success-only latency
   line. JSON adds `latency.max_us` and a `success_latency` object.
 

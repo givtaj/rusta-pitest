@@ -167,11 +167,7 @@ fn finish_rate(
         eprintln!("Cannot publish rate report: {error}");
         return Ok(ExitCode::FAILURE);
     }
-    Ok(if report["passed"].as_bool() == Some(true) {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    })
+    Ok(ExitCode::from(rate::exit_status(&report)))
 }
 
 fn finish_request(

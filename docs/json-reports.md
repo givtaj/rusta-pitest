@@ -117,12 +117,13 @@ status even if the pipe reader exits early.
 
 Cancelled wizard runs create no files. `--output` with `catalogue` or
 `profile --dry-run` is rejected with exit `2` because neither produces measured
-results. An interrupted direct/profile process does not publish a completed
-report and may leave a `.rusta-pitest-*.tmp` file in the destination directory.
-The workload runner handles Ctrl-C with a bounded drain and can
-publish an explicitly interrupted report; abrupt termination can still prevent
-publication. Its bounded evidence capture reports dropped records separately
-from aggregate counts and never claims a complete run after interruption.
+results. An interrupted profile process, or direct run without `--rate`, does not
+publish a completed report and may leave a `.rusta-pitest-*.tmp` file in the
+destination directory. The workload runner, which also runs `--rate`, handles
+Ctrl-C with a bounded drain and can publish an explicitly interrupted report;
+abrupt termination can still prevent publication. Its bounded evidence capture
+reports dropped records separately from aggregate counts and never claims a
+complete run after interruption.
 
 ## Optional SleepAPI contract results
 
@@ -146,3 +147,14 @@ for asserted fields, retained-body limits, and timing scope.
 see [workloads](workloads.md)) instead of a request report. Its extra `direct`
 object records the `method`, the redacted `url`, `query_redacted`, `body_bytes`,
 `rate_per_sec`, `duration_secs`, `max_in_flight`, `timeout_ms`, and `expect_status`.
+
+The terminal summary prints one latency line over all completed attempts,
+failures included, with no success-only line or status-code counts; per-request
+status codes are in the report's bounded evidence records. The report's
+`p50_ms`, `p95_ms`, and `p99_ms` are histogram bucket values and can exceed
+`max_ms` by up to one bucket (about 0.1%); the terminal summary clamps them to
+the maximum.
+
+Ctrl-C during a `--rate` run drains in-flight requests, still prints a summary,
+and saves a report marked `interrupted: true`, which never passes. SIGTERM and
+SIGHUP stop the run without writing a report.

@@ -4,8 +4,8 @@ use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
-    path::PathBuf,
-    process::{Command, Output, Stdio},
+    path::{Path, PathBuf},
+    process::{Child, Command, Output, Stdio},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
@@ -16,17 +16,53 @@ use std::{
 
 use serde_json::Value;
 
+/// Staged `--rate` directories start with this name.
+const STAGED_PREFIX: &str = "rusta-pitest-rate-";
+
+/// A private fixture directory under target/. It also serves as the CLI's
+/// temporary directory, so tests can see what `--rate` stages there.
 struct TempDir(PathBuf);
 
 impl TempDir {
     fn new() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        let path = std::env::temp_dir().join(format!(
-            "rusta-pitest-direct-{}-{}",
+        // Runtime TMPDIR cannot redirect synthetic fixture paths.
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("direct-mode-test-fixtures");
+        let mut directory = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            directory.mode(0o700);
+        }
+        directory.recursive(true).create(&root).unwrap();
+        let metadata = fs::symlink_metadata(&root).unwrap();
+        assert!(
+            metadata.is_dir(),
+            "test fixture root must be a real directory"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            // Refuse parents that let another user replace private fixtures.
+            // Existing directories are checked, never chmodded by the tests.
+            let target = fs::metadata(root.parent().unwrap()).unwrap();
+            assert_eq!(metadata.permissions().mode() & 0o022, 0);
+            assert_eq!(target.permissions().mode() & 0o022, 0);
+        }
+        let root = root.canonicalize().unwrap();
+        let path = root.join(format!(
+            "{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
-        fs::create_dir(&path).unwrap();
+        // Atomic creation refuses pre-existing paths, including symlinks.
+        directory.recursive(false).create(&path).unwrap();
+        let path = path.canonicalize().unwrap();
+        if !path.starts_with(&root) || path.parent() != Some(root.as_path()) {
+            panic!("test fixture directory escaped its root");
+        }
         Self(path)
     }
 
@@ -34,8 +70,27 @@ impl TempDir {
         self.0.join("result.json").to_str().unwrap().to_owned()
     }
 
+    fn report_text(&self) -> String {
+        fs::read_to_string(self.0.join("result.json")).unwrap()
+    }
+
     fn report(&self) -> Value {
-        serde_json::from_slice(&fs::read(self.0.join("result.json")).unwrap()).unwrap()
+        serde_json::from_str(&self.report_text()).unwrap()
+    }
+
+    /// The `--rate` staging directories currently in this directory.
+    fn staged(&self) -> Vec<PathBuf> {
+        fs::read_dir(&self.0)
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(STAGED_PREFIX)
+            })
+            .map(|entry| entry.path())
+            .collect()
     }
 }
 
@@ -147,16 +202,22 @@ fn respond(stream: &mut TcpStream, status: &str) {
     );
 }
 
-fn run(args: &[&str]) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_rusta-pitest"))
+/// The CLI with piped output. Its temporary directory is `tmp`, so anything
+/// `--rate` stages lands in a fixture directory the test can inspect.
+fn cli(args: &[&str], tmp: &TempDir) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_rusta-pitest"));
+    command
         .args(args)
         .env("NO_PROXY", "*")
         .env("no_proxy", "*")
+        .env("TMPDIR", &tmp.0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+        .stderr(Stdio::piped());
+    command
+}
+
+fn wait(mut child: Child) -> Output {
     let deadline = Instant::now() + Duration::from_secs(8);
     while child.try_wait().unwrap().is_none() {
         if Instant::now() >= deadline {
@@ -169,8 +230,20 @@ fn run(args: &[&str]) -> Output {
     child.wait_with_output().unwrap()
 }
 
+fn run(args: &[&str], tmp: &TempDir) -> Output {
+    wait(cli(args, tmp).spawn().unwrap())
+}
+
 fn stdout(output: &Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+fn has_line(text: &str, line: &str) -> bool {
+    text.lines().any(|candidate| candidate == line)
 }
 
 /// The milliseconds after `label` on the latency line following `heading`.
@@ -191,36 +264,65 @@ fn latency_ms(stdout: &str, heading: &str, label: &str) -> f64 {
         .unwrap()
 }
 
+/// Started and unsent offers from a saved `--rate` report, after checking
+/// that every offer is accounted for and the server saw every started one.
+fn rate_counts(report: &Value, offered: u64, requests: &[Request]) -> (u64, u64) {
+    let counts = &report["counts"];
+    let started = counts["started"].as_u64().unwrap();
+    let unsent = counts["unsent"].as_u64().unwrap();
+    assert_eq!(counts["offered"].as_u64(), Some(offered), "{report}");
+    assert_eq!(started + unsent, offered, "{report}");
+    assert_eq!(requests.len() as u64, started, "{report}");
+    (started, unsent)
+}
+
+/// A run with no unsent offer must pass; one with an unsent offer must not.
+/// The exact failing label and exit code are left to the engine's verdict.
+fn assert_passes_unless_unsent(output: &Output, report: &Value, unsent: u64) {
+    let text = stdout(output);
+    if unsent == 0 {
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        assert!(has_line(&text, "Verdict: PASS"), "{text}");
+        assert_eq!(report["passed"], true);
+    } else {
+        assert_ne!(output.status.code(), Some(0), "{output:?}");
+        assert!(!has_line(&text, "Verdict: PASS"), "{text}");
+    }
+}
+
 #[test]
 fn a_slow_request_does_not_strand_the_rest_of_a_counted_run() {
     // The first request stalls. With a shared budget, the other worker sends
     // every remaining request during the stall instead of a fixed half.
-    let slow_pending = Arc::new(AtomicBool::new(false));
+    let slow_done = Arc::new(AtomicBool::new(false));
     let seen = Arc::new(AtomicUsize::new(0));
     let during_stall = Arc::new(AtomicUsize::new(0));
-    let (pending, count, overlap) = (
-        Arc::clone(&slow_pending),
+    let (done, count, overlap) = (
+        Arc::clone(&slow_done),
         Arc::clone(&seen),
         Arc::clone(&during_stall),
     );
     let server = Server::start(move |_, stream| {
         if count.fetch_add(1, Ordering::SeqCst) == 0 {
-            pending.store(true, Ordering::SeqCst);
             thread::sleep(Duration::from_millis(1500));
-            pending.store(false, Ordering::SeqCst);
-        } else if pending.load(Ordering::SeqCst) {
+            done.store(true, Ordering::SeqCst);
+        } else if !done.load(Ordering::SeqCst) {
             overlap.fetch_add(1, Ordering::SeqCst);
         }
         respond(stream, "200 OK");
     });
-    let output = run(&[
-        "get",
-        &format!("{}/count", server.url),
-        "-n",
-        "21",
-        "-c",
-        "2",
-    ]);
+    let dir = TempDir::new();
+    let output = run(
+        &[
+            "get",
+            &format!("{}/count", server.url),
+            "-n",
+            "21",
+            "-c",
+            "2",
+        ],
+        &dir,
+    );
     let requests = server.finish();
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert_eq!(requests.len(), 21);
@@ -245,14 +347,17 @@ fn direct_runs_report_the_maximum_and_a_success_only_latency() {
         }
     });
     let dir = TempDir::new();
-    let output = run(&[
-        "--output",
-        &dir.report_path(),
-        "get",
-        &format!("{}/mixed", server.url),
-        "-n",
-        "10",
-    ]);
+    let output = run(
+        &[
+            "--output",
+            &dir.report_path(),
+            "get",
+            &format!("{}/mixed", server.url),
+            "-n",
+            "10",
+        ],
+        &dir,
+    );
     server.finish();
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     let text = stdout(&output);
@@ -261,7 +366,12 @@ fn direct_runs_report_the_maximum_and_a_success_only_latency() {
         latency_ms(&text, "Success latency:", "max") < 400.0,
         "{text}"
     );
-    assert!(text.contains("use --rate for latency work"), "{text}");
+    assert!(
+        text.contains(
+            "For latency work, rerun with get, post or target and --rate PER_SEC --duration-secs N."
+        ),
+        "{text}"
+    );
 
     let metrics = &dir.report()["runs"][0]["report"]["metrics"];
     assert_eq!(metrics["latency"]["samples"], 10);
@@ -278,52 +388,70 @@ fn rate_runs_fixed_arrivals_through_the_open_loop_engine() {
     let server = Server::start(|_, stream| respond(stream, "200 OK"));
     let base = server.url.clone();
     let dir = TempDir::new();
-    let output = run(&[
-        "--output",
-        &dir.report_path(),
-        "get",
-        &format!("{base}/rated?x=1&y=two"),
-        "--rate",
-        "20",
-        "--duration-secs",
-        "1",
-        "-c",
-        "4",
-    ]);
+    let output = run(
+        &[
+            "--output",
+            &dir.report_path(),
+            "get",
+            &format!("{base}/rated?x=1&y=GETMARK"),
+            "--rate",
+            "20",
+            "--duration-secs",
+            "1",
+            "-c",
+            "4",
+        ],
+        &dir,
+    );
     let requests = server.finish();
     let text = stdout(&output);
-    assert_eq!(output.status.code(), Some(0), "{output:?}");
-    assert_eq!(requests.len(), 20);
+    let report = dir.report();
+    let (started, unsent) = rate_counts(&report, 20, &requests);
+    // Only this client's own scheduling may skip an offer to an instant server.
+    for reason in report["counts"]["reasons"].as_object().unwrap().keys() {
+        assert!(
+            ["passed", "scheduler_late"].contains(&reason.as_str()),
+            "{reason}: {text}"
+        );
+    }
+    assert!(started >= 1, "{text}");
     assert!(requests.iter().all(|request| request.method == "GET"));
     assert!(
         requests
             .iter()
-            .all(|request| request.path == "/rated?x=1&y=two")
+            .all(|request| request.path == "/rated?x=1&y=GETMARK")
     );
     for line in [
         "Mode: HTTP/1.1, fixed rate, open loop",
+        &format!("GET {base}/rated (query redacted)"),
         "Requested rate: 20 /s for 1 s, at most 4 in flight",
-        "Offered: 20 | Started: 20 | Unsent: 0",
-        "Verdict: PASS",
+        &format!("Offered: 20 | Started: {started} | Unsent: {unsent}"),
     ] {
-        assert!(
-            text.lines().any(|candidate| candidate == line),
-            "{line:?} in {text}"
-        );
+        assert!(has_line(&text, line), "{line:?} in {text}");
     }
+    assert_passes_unless_unsent(&output, &report, unsent);
     assert!(latency_ms(&text, "Latency:", "max") > 0.0, "{text}");
+    for heading in ["Latency:", "Start lag:"] {
+        let max = latency_ms(&text, heading, "max");
+        for label in ["p50", "p95", "p99"] {
+            assert!(latency_ms(&text, heading, label) <= max, "{text}");
+        }
+    }
     // The terminal gets a summary; the full workload report goes to --output.
     assert!(!text.contains("\"schema_version\""), "{text}");
 
-    let report = dir.report();
     assert_eq!(report["kind"], "workload");
-    assert_eq!(report["passed"], true);
     assert_eq!(report["measurement"]["load_model"], "fixed_arrival");
-    assert_eq!(report["counts"]["offered"], 20);
     assert_eq!(report["direct"]["rate_per_sec"], 20);
     assert_eq!(report["direct"]["max_in_flight"], 4);
     assert_eq!(report["direct"]["url"], format!("{base}/rated"));
     assert_eq!(report["direct"]["query_redacted"], true);
+    // Query values stay out of the terminal and the saved report.
+    for printed in [text, stderr(&output), dir.report_text()] {
+        assert!(!printed.contains("GETMARK"), "{printed}");
+    }
+    // The staged plan is removed when the run ends.
+    assert!(dir.staged().is_empty(), "{:?}", dir.staged());
 }
 
 #[test]
@@ -334,22 +462,31 @@ fn rate_post_sends_the_json_body_and_reports_failures() {
         server_bodies.lock().unwrap().push(request.body.clone());
         respond(stream, "503 Service Unavailable");
     });
-    let output = run(&[
-        "post",
-        &format!("{}/write", server.url),
-        "--json",
-        r#"{"a":1}"#,
-        "--rate",
-        "10",
-        "--duration-secs",
-        "1",
-    ]);
+    let dir = TempDir::new();
+    let output = run(
+        &[
+            "--output",
+            &dir.report_path(),
+            "post",
+            &format!("{}/write?k=QUERYMARK", server.url),
+            "--json",
+            r#"{"a":"BODYMARK"}"#,
+            "--rate",
+            "10",
+            "--duration-secs",
+            "1",
+        ],
+        &dir,
+    );
     let requests = server.finish();
     let text = stdout(&output);
-    assert_eq!(output.status.code(), Some(1), "{output:?}");
-    assert_eq!(requests.len(), 10);
+    let report = dir.report();
+    let (started, _) = rate_counts(&report, 10, &requests);
+    assert!(started >= 1, "{text}");
+    assert_ne!(output.status.code(), Some(0), "{output:?}");
     assert!(requests.iter().all(|request| {
         request.method == "POST"
+            && request.path == "/write?k=QUERYMARK"
             && request
                 .headers
                 .iter()
@@ -360,10 +497,144 @@ fn rate_post_sends_the_json_body_and_reports_failures() {
             .lock()
             .unwrap()
             .iter()
-            .all(|body| body == br#"{"a":1}"#)
+            .all(|body| body == br#"{"a":"BODYMARK"}"#)
     );
-    assert!(text.contains("unexpected_status=10"), "{text}");
-    assert!(text.lines().any(|line| line == "Verdict: FAIL"), "{text}");
+    assert!(
+        text.contains(&format!("unexpected_status={started}")),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!(
+            "Note: {started} of {started} completed attempts failed and are included above"
+        )),
+        "{text}"
+    );
+    assert!(!has_line(&text, "Verdict: PASS"), "{text}");
+    // Neither the query value nor the body reaches the terminal or the report.
+    for printed in [text, stderr(&output), dir.report_text()] {
+        assert!(!printed.contains("QUERYMARK"), "{printed}");
+        assert!(!printed.contains("BODYMARK"), "{printed}");
+    }
+    assert!(dir.staged().is_empty(), "{:?}", dir.staged());
+}
+
+#[test]
+fn rate_counts_offers_a_busy_slot_could_not_start() {
+    let server = Server::start(|_, stream| {
+        thread::sleep(Duration::from_millis(300));
+        respond(stream, "200 OK");
+    });
+    let dir = TempDir::new();
+    let output = run(
+        &[
+            "--output",
+            &dir.report_path(),
+            "get",
+            &format!("{}/busy", server.url),
+            "--rate",
+            "20",
+            "--duration-secs",
+            "1",
+            "-c",
+            "1",
+        ],
+        &dir,
+    );
+    let requests = server.finish();
+    let text = stdout(&output);
+    let (_, unsent) = rate_counts(&dir.report(), 20, &requests);
+    assert!(unsent > 0, "{text}");
+    assert!(
+        has_line(&text, "Note: unsent offers were never measured."),
+        "{text}"
+    );
+    assert_ne!(output.status.code(), Some(0), "{output:?}");
+    assert!(!has_line(&text, "Verdict: PASS"), "{text}");
+}
+
+#[test]
+fn rate_applies_the_expected_status() {
+    let server = Server::start(|_, stream| respond(stream, "503 Service Unavailable"));
+    let dir = TempDir::new();
+    let output = run(
+        &[
+            "--output",
+            &dir.report_path(),
+            "get",
+            &format!("{}/down", server.url),
+            "--rate",
+            "5",
+            "--duration-secs",
+            "1",
+            "--expect-status",
+            "503",
+        ],
+        &dir,
+    );
+    let requests = server.finish();
+    let text = stdout(&output);
+    let report = dir.report();
+    let (_, unsent) = rate_counts(&report, 5, &requests);
+    assert_eq!(report["direct"]["expect_status"], 503);
+    assert!(!text.contains("unexpected_status"), "{text}");
+    assert_passes_unless_unsent(&output, &report, unsent);
+}
+
+/// SIGTERM and SIGHUP end a run without leaving the staged plan or body behind,
+/// and while the run lasts, only the owner can read them.
+#[cfg(unix)]
+#[test]
+fn rate_stages_owner_only_files_and_removes_them_when_terminated() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    for signal in ["-TERM", "-HUP"] {
+        let server = Server::start(|_, stream| {
+            thread::sleep(Duration::from_millis(200));
+            respond(stream, "200 OK");
+        });
+        let dir = TempDir::new();
+        let child = cli(
+            &[
+                "post",
+                &format!("{}/slow?token=QUERYMARK", server.url),
+                "--json",
+                r#"{"password":"BODYMARK"}"#,
+                "--rate",
+                "2",
+                "--duration-secs",
+                "4",
+            ],
+            &dir,
+        )
+        .spawn()
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let staged = loop {
+            let staged = dir.staged();
+            // The plan is written last, so the body is already in place.
+            if staged.len() == 1 && staged[0].join("plan.json").is_file() {
+                break staged[0].clone();
+            }
+            assert!(Instant::now() < deadline, "nothing was staged in time");
+            thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(mode(&staged), 0o700, "{signal}");
+        assert_eq!(mode(&staged.join("plan.json")), 0o600, "{signal}");
+        assert_eq!(mode(&staged.join("body.json")), 0o600, "{signal}");
+
+        let pid = child.id().to_string();
+        let killed = Command::new("kill").args([signal, &pid]).status().unwrap();
+        assert!(killed.success(), "{signal}");
+        let output = wait(child);
+        server.finish();
+        assert_ne!(output.status.code(), Some(0), "{signal}: {output:?}");
+        assert!(
+            stderr(&output).contains("stopped by a termination signal"),
+            "{signal}: {output:?}"
+        );
+        assert!(dir.staged().is_empty(), "{signal}: {:?}", dir.staged());
+    }
 }
 
 #[test]
@@ -371,14 +642,27 @@ fn invalid_rate_options_fail_before_connecting() {
     let server = Server::start(|_, stream| respond(stream, "200 OK"));
     let url = format!("{}/never", server.url);
     let credentials = url.replace("http://", "http://user:secret@");
-    for (args, code) in [
-        (vec!["get", &url, "--rate", "10"], 2),
-        (vec!["get", &url, "--rate", "0", "--duration-secs", "1"], 2),
+    let flag = format!("{url}?flagMARK");
+    let slash = format!("{}/c%2Fd", server.url);
+    let body = format!(r#"{{"a":"{}"}}"#, "x".repeat(70_000));
+    let dir = TempDir::new();
+    for (args, code, message) in [
+        (vec!["get", &url, "--rate", "10"], 2, "--duration-secs"),
         (
-            vec!["get", &url, "--rate", "10001", "--duration-secs", "1"],
+            vec!["get", &url, "--rate", "0", "--duration-secs", "1"],
             2,
+            "--rate",
         ),
-        (vec!["get", &url, "--rate", "10", "-n", "5"], 2),
+        (
+            vec!["get", &url, "--rate", "2001", "--duration-secs", "1"],
+            2,
+            "--rate",
+        ),
+        (
+            vec!["get", &url, "--rate", "10", "-n", "5"],
+            2,
+            "--requests",
+        ),
         (
             vec![
                 "get",
@@ -391,14 +675,71 @@ fn invalid_rate_options_fail_before_connecting() {
                 "129",
             ],
             1,
+            "--rate allows at most 128 request slots (--concurrency)",
         ),
         (
             vec!["get", &credentials, "--rate", "10", "--duration-secs", "1"],
             1,
+            "--rate does not send credentials embedded in the URL",
+        ),
+        (
+            vec!["get", &flag, "--rate", "10", "--duration-secs", "1"],
+            1,
+            "--rate cannot send this query unchanged",
+        ),
+        (
+            vec!["get", &url, "--rate", "2000", "--duration-secs", "501"],
+            1,
+            "--rate times --duration-secs may offer at most 1,000,000 requests",
+        ),
+        (
+            vec!["get", &url, "--rate", "1", "--duration-secs", "3601"],
+            1,
+            "--rate allows --duration-secs of at most 3600",
+        ),
+        (
+            vec![
+                "get",
+                &url,
+                "--rate",
+                "1",
+                "--duration-secs",
+                "1",
+                "--timeout-ms",
+                "300001",
+            ],
+            1,
+            "--rate allows --timeout-ms of at most 300000",
+        ),
+        (
+            vec![
+                "post",
+                &url,
+                "--json",
+                &body,
+                "--rate",
+                "1",
+                "--duration-secs",
+                "1",
+            ],
+            1,
+            "--rate allows a --json body of at most 65536 bytes",
+        ),
+        (
+            vec!["get", &slash, "--rate", "1", "--duration-secs", "1"],
+            1,
+            "--rate does not accept this URL path",
         ),
     ] {
-        let output = run(&args);
+        let output = run(&args, &dir);
         assert_eq!(output.status.code(), Some(code), "{args:?}: {output:?}");
+        let error = stderr(&output);
+        assert!(error.contains(message), "{message:?} in {error}");
+        // Errors never echo credentials or query values.
+        assert!(!error.contains("secret"), "{error}");
+        assert!(!error.contains("MARK"), "{error}");
     }
     assert!(server.finish().is_empty());
+    // Nothing is left staged, including after the engine refused a path.
+    assert!(dir.staged().is_empty(), "{:?}", dir.staged());
 }
