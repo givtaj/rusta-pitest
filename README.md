@@ -500,10 +500,9 @@ percent-escaped, so a server that reads or signs the raw query string sees a
 different request line than without `--rate`. Existing escapes are decoded and
 written again, so hex digits come out upper-case and escapes of unreserved
 characters are removed. Bare flags, empty pairs, empty names, malformed `%`
-escapes and non-UTF-8 escapes are refused. `--rate` stages the query values and
-the JSON body in an owner-only temporary directory for the length of the run
-and removes it on exit, Ctrl-C, SIGTERM and SIGHUP; a hard kill, or a Ctrl-C in
-the first few milliseconds of start-up, can leave it behind.
+escapes and non-UTF-8 escapes are refused. The plan, the query values and the
+JSON body stay in memory: `--rate` writes nothing to disk except the `--output`
+report.
 
 These limits are checked before any request is sent:
 

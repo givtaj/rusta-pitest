@@ -157,4 +157,5 @@ the maximum.
 
 Ctrl-C during a `--rate` run drains in-flight requests, still prints a summary,
 and saves a report marked `interrupted: true`, which never passes. SIGTERM and
-SIGHUP stop the run without writing a report.
+SIGHUP end the run at once with no summary and no report, and can leave a
+`.rusta-pitest-*.tmp` file in the destination directory.

@@ -1,12 +1,6 @@
 //! `--rate` for the direct commands: one fixed-rate request run through the
 //! open-loop workload engine, so arrivals never wait for the server.
-use std::{
-    fs::{self, OpenOptions},
-    future::Future,
-    io::{self, Write},
-    path::PathBuf,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::io::{self, Write};
 
 use reqwest::{Method, Url};
 use serde_json::{Value, json};
@@ -14,7 +8,7 @@ use serde_json::{Value, json};
 use crate::{
     cli::{Options, RunOptions},
     workload,
-    workload_http::MAX_BODY_BYTES,
+    workload_http::{MAX_BODY_BYTES, RequestSpec},
 };
 
 /// Request slots for --rate. Each slot is one workload actor that holds at
@@ -27,95 +21,6 @@ pub const MAX_RATE: u32 = 2_000;
 const MAX_DURATION_SECS: u32 = 3_600;
 const MAX_OFFERS: u64 = 1_000_000;
 const MAX_TIMEOUT_MS: u32 = 300_000;
-const OPERATION: &str = "direct";
-
-/// The generated plan, and any JSON body, staged for the engine.
-///
-/// On Unix the directory is owner-only (0700) and its files are 0600. It is
-/// removed when the run ends normally, on Ctrl-C, on SIGTERM and on SIGHUP; a
-/// SIGKILL, a crash, or a Ctrl-C in the first few milliseconds of start-up can
-/// leave it behind.
-struct PlanDir(PathBuf);
-
-impl PlanDir {
-    fn create() -> io::Result<Self> {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let path =
-            std::env::temp_dir().join(format!("rusta-pitest-rate-{}-{nanos}", std::process::id()));
-        let mut directory = fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            directory.mode(0o700);
-        }
-        // Not recursive: an existing path, including a symlink, is refused.
-        directory.create(&path)?;
-        Ok(Self(path))
-    }
-
-    /// Write a new file that refuses an existing file or symlink.
-    fn write(&self, name: &str, contents: &[u8]) -> io::Result<PathBuf> {
-        let path = self.0.join(name);
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        options.open(&path)?.write_all(contents)?;
-        Ok(path)
-    }
-}
-
-impl Drop for PlanDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-/// SIGTERM and SIGHUP end a rate run early so the staged files are removed.
-/// Ctrl-C stays with the engine, which drains and still reports.
-struct Termination {
-    #[cfg(unix)]
-    signals: (tokio::signal::unix::Signal, tokio::signal::unix::Signal),
-}
-
-impl Termination {
-    fn watch() -> Result<Self, String> {
-        #[cfg(unix)]
-        {
-            use tokio::signal::unix::{SignalKind, signal};
-            let watch = |kind| signal(kind).map_err(|_| "cannot watch for termination signals");
-            Ok(Self {
-                signals: (
-                    watch(SignalKind::terminate())?,
-                    watch(SignalKind::hangup())?,
-                ),
-            })
-        }
-        #[cfg(not(unix))]
-        Ok(Self {})
-    }
-
-    async fn race(self, run: impl Future<Output = Result<Value, String>>) -> Result<Value, String> {
-        #[cfg(unix)]
-        {
-            const STOPPED: &str = "stopped by a termination signal; no report was written";
-            let (mut terminate, mut hangup) = self.signals;
-            tokio::select! {
-                result = run => result,
-                _ = terminate.recv() => Err(STOPPED.into()),
-                _ = hangup.recv() => Err(STOPPED.into()),
-            }
-        }
-        #[cfg(not(unix))]
-        run.await
-    }
-}
 
 /// --rate rebuilds the query from name=value pairs. Refuse a query whose
 /// pairs would not survive that rebuild. The message never echoes the query.
@@ -211,37 +116,20 @@ fn explain(code: String) -> String {
     }
 }
 
-/// Build a single-operation workload plan equivalent to the direct request.
-fn plan(
-    method: &Method,
-    url: &Url,
-    run: &RunOptions,
-    (rate, duration_secs, in_flight): (u32, u32, u16),
-    has_body: bool,
-) -> Value {
-    let actors: Vec<String> = (0..in_flight).map(|index| format!("a{index:03}")).collect();
-    let query: Vec<Value> = url
+/// The direct request as the engine sends it: its path, its query rebuilt
+/// from name=value pairs, and any JSON body, all held in memory.
+fn request(method: &Method, url: &Url, run: &RunOptions, json: Option<&str>) -> RequestSpec {
+    let query = url
         .query_pairs()
-        .map(|(name, value)| json!({"name": name, "value": value}))
+        .map(|(name, value)| (name.into_owned(), value.into_owned()))
         .collect();
-    let mut request = json!({"method": method.as_str(), "path": url.path(), "query": query});
-    if let Some(status) = run.expect_status {
-        request["expect_status"] = json!(status);
+    let mut request = RequestSpec::literal(method.as_str(), url.path(), query);
+    request.expect_status = run.expect_status;
+    if let Some(body) = json {
+        request.content_type = Some("application/json".into());
+        request.inline_body = Some(body.as_bytes().to_vec());
     }
-    if has_body {
-        request["body_file"] = json!("body.json");
-        request["content_type"] = json!("application/json");
-    }
-    json!({
-        "workload_version": 1,
-        "actors": actors.iter().map(|id| (id.clone(), json!({}))).collect::<serde_json::Map<_, _>>(),
-        "requests": {OPERATION: request},
-        "groups": {OPERATION: {"actors": actors, "max_in_flight": in_flight, "requests": [OPERATION]}},
-        "phases": [{"name": "rate", "duration_ms": u64::from(duration_secs) * 1000, "rates": {OPERATION: rate}}],
-        "max_in_flight": in_flight,
-        "timeout_ms": run.timeout_ms,
-        "drain_timeout_ms": run.timeout_ms,
-    })
+    request
 }
 
 pub async fn run(method: Method, options: Options, json: Option<String>) -> Result<Value, String> {
@@ -258,7 +146,7 @@ pub async fn run(method: Method, options: Options, json: Option<String>) -> Resu
         return Err("--rate does not send credentials embedded in the URL".into());
     }
     check_query(&url)?;
-    // Checked before anything is staged, so an oversized body never reaches disk.
+    // Checked before the engine runs, so errors name the option.
     check_limits(
         rate,
         duration_secs,
@@ -267,44 +155,17 @@ pub async fn run(method: Method, options: Options, json: Option<String>) -> Resu
     )?;
     let base_url = Url::parse(&format!("{}/", url.origin().ascii_serialization()))
         .map_err(|_| "--rate needs a URL with an HTTP origin")?;
-    // Watch before staging, so SIGTERM and SIGHUP cannot arrive between the two.
-    // Ctrl-C is handled by the engine, which starts listening a few milliseconds
-    // after staging.
-    let termination = Termination::watch()?;
-    let directory = PlanDir::create().map_err(|_| "cannot create a temporary plan directory")?;
-    if let Some(body) = &json {
-        directory
-            .write("body.json", body.as_bytes())
-            .map_err(|_| "cannot write the temporary request body")?;
-    }
-    let plan = plan(
-        &method,
-        &url,
-        &run,
-        (rate, duration_secs, in_flight),
-        json.is_some(),
-    );
-    let plan_path = directory
-        .write(
-            "plan.json",
-            &serde_json::to_vec(&plan).expect("plan is JSON"),
-        )
-        .map_err(|_| "cannot write the temporary plan")?;
-    let mut report = termination
-        .race(async {
-            workload::run(workload::Options {
-                plan: plan_path,
-                execute: true,
-                base_url: Some(base_url),
-                operations: vec![OPERATION.to_owned()],
-                report_checks: Vec::new(),
-                allow_writes: method != Method::GET && method != Method::HEAD,
-            })
-            .await
-            .map_err(explain)
-        })
-        .await?;
-    // The staged directory is removed when `directory` drops at the end of this function.
+    let mut report = workload::run_direct(workload::Direct {
+        request: request(&method, &url, &run, json.as_deref()),
+        base_url,
+        allow_writes: method != Method::GET && method != Method::HEAD,
+        rate,
+        duration_ms: u64::from(duration_secs) * 1000,
+        slots: usize::from(in_flight),
+        timeout_ms: u64::from(run.timeout_ms),
+    })
+    .await
+    .map_err(explain)?;
     // Reports omit credentials, query tokens, fragments, and request bodies.
     report["direct"] = json!({
         "method": method.as_str(),
@@ -600,7 +461,7 @@ mod tests {
     }
 
     #[test]
-    fn engine_limits_are_named_by_option_before_anything_is_staged() {
+    fn engine_limits_are_named_by_option() {
         assert_eq!(check_limits(10, 10, 5000, 10), Ok(()));
         assert_eq!(check_limits(MAX_RATE, 500, 300_000, MAX_BODY_BYTES), Ok(()));
         let error = |rate, duration, timeout, body| {

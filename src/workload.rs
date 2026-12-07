@@ -1067,8 +1067,85 @@ pub async fn run(options: Options) -> Result<Value, String> {
     run_with_executor(options, execute_http).await
 }
 
+/// One request offered at a fixed rate, as `get`, `post` and `target` run it
+/// with `--rate`. The plan is built in memory, so nothing is written to disk.
+pub struct Direct {
+    /// Carries any body it sends in memory; it cannot name a body file.
+    pub request: RequestSpec,
+    pub base_url: Url,
+    pub allow_writes: bool,
+    pub rate: u32,
+    pub duration_ms: u64,
+    /// Request slots: one actor each, holding at most one request at a time.
+    pub slots: usize,
+    pub timeout_ms: u64,
+}
+
+/// Run a [`Direct`] request with the same validation and scheduler as a plan
+/// file. Its group and request are named `direct` and its phase `rate`.
+pub async fn run_direct(direct: Direct) -> Result<Value, String> {
+    let (plan, options) = direct_plan(direct)?;
+    run_plan(plan, options, execute_http).await
+}
+
+fn direct_plan(direct: Direct) -> Result<(Plan, Options), String> {
+    const ID: &str = "direct";
+    // With no plan file there is no directory to resolve a body file against.
+    if direct.request.body_file.is_some() {
+        return Err("direct_request_cannot_read_body_files".into());
+    }
+    let actors: Vec<String> = (0..direct.slots)
+        .map(|slot| format!("a{slot:03}"))
+        .collect();
+    let plan = Plan {
+        workload_version: 1,
+        actors: actors
+            .iter()
+            .map(|actor| (actor.clone(), Actor::default()))
+            .collect(),
+        requests: BTreeMap::from([(ID.to_owned(), direct.request)]),
+        groups: BTreeMap::from([(
+            ID.to_owned(),
+            Group {
+                actors,
+                max_in_flight: direct.slots,
+                requests: vec![ID.to_owned()],
+                sequence: Vec::new(),
+            },
+        )]),
+        phases: vec![Phase {
+            name: "rate".into(),
+            duration_ms: direct.duration_ms,
+            rates: BTreeMap::from([(ID.to_owned(), direct.rate)]),
+        }],
+        setup: Vec::new(),
+        max_in_flight: direct.slots,
+        timeout_ms: direct.timeout_ms,
+        max_start_lag_ms: default_lag(),
+        drain_timeout_ms: direct.timeout_ms,
+        thresholds: Vec::new(),
+        evidence: EvidenceOptions {
+            max_records: default_records(),
+            max_bytes: default_bytes(),
+        },
+    };
+    let options = Options {
+        // Never read: the plan is already in memory and names no body file.
+        plan: PathBuf::new(),
+        execute: true,
+        base_url: Some(direct.base_url),
+        operations: vec![ID.to_owned()],
+        report_checks: Vec::new(),
+        allow_writes: direct.allow_writes,
+    };
+    Ok((plan, options))
+}
+
 async fn run_with_executor(options: Options, executor: Executor) -> Result<Value, String> {
-    let plan = load(&options.plan)?;
+    run_plan(load(&options.plan)?, options, executor).await
+}
+
+async fn run_plan(plan: Plan, options: Options, executor: Executor) -> Result<Value, String> {
     validate(&plan)?;
     let checks = ReportChecks::select(&plan, &options.report_checks)?;
     let prepared = prepare(&plan, &options)?;
@@ -1784,6 +1861,61 @@ mod tests {
             assert_eq!(report["requires_write_opt_in"], false);
             assert_eq!(report["runtime_secrets_loaded"], false);
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn direct_rate_runs_from_memory_through_the_plan_checks() {
+        let direct = |request| Direct {
+            request,
+            base_url: Url::parse("http://127.0.0.1:1/").unwrap(),
+            allow_writes: true,
+            rate: 10,
+            duration_ms: 1000,
+            slots: 4,
+            timeout_ms: 500,
+        };
+        let mut request = RequestSpec::literal("POST", "/write", vec![("k".into(), "v".into())]);
+        request.content_type = Some("application/json".into());
+        request.inline_body = Some(b"{}".to_vec());
+        let (plan, options) = direct_plan(direct(request)).unwrap();
+        assert_eq!(plan.actors.len(), 4);
+        assert_eq!(plan.groups["direct"].max_in_flight, 4);
+        assert_eq!(plan.max_in_flight, 4);
+        assert_eq!(plan.drain_timeout_ms, 500);
+        assert_eq!(options.operations, ["direct"]);
+        let report = run_plan(plan, options, fake_http).await.unwrap();
+        assert_eq!(report["counts"]["offered"], 10);
+        assert_eq!(report["counts"]["passed"], 10);
+        assert_eq!(report["passed"], true);
+        let series = report["series"].as_array().unwrap();
+        assert_eq!(series.len(), 1);
+        assert_eq!(series[0]["request"], "direct");
+        assert_eq!(series[0]["group"], "direct");
+        assert_eq!(series[0]["phase"], "rate");
+
+        // The engine's own limits still apply to a plan built in memory.
+        let mut long = direct(RequestSpec::literal("GET", "/read", Vec::new()));
+        long.rate = 1_000;
+        long.duration_ms = 3_600_000;
+        let (plan, options) = direct_plan(long).unwrap();
+        assert_eq!(
+            run_plan(plan, options, fake_http).await.err().unwrap(),
+            "workload_total_limit"
+        );
+        // Writes still need the opt-in, and a body file has no directory.
+        let mut refused = direct(RequestSpec::literal("POST", "/write", Vec::new()));
+        refused.allow_writes = false;
+        let (plan, options) = direct_plan(refused).unwrap();
+        assert_eq!(
+            run_plan(plan, options, fake_http).await.err().unwrap(),
+            "write_execution_requires_opt_in"
+        );
+        let mut file = RequestSpec::literal("POST", "/write", Vec::new());
+        file.body_file = Some("body.json".into());
+        assert_eq!(
+            direct_plan(direct(file)).err().unwrap(),
+            "direct_request_cannot_read_body_files"
+        );
     }
 
     #[tokio::test(start_paused = true)]

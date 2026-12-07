@@ -16,11 +16,8 @@ use std::{
 
 use serde_json::Value;
 
-/// Staged `--rate` directories start with this name.
-const STAGED_PREFIX: &str = "rusta-pitest-rate-";
-
-/// A private fixture directory under target/. It also serves as the CLI's
-/// temporary directory, so tests can see what `--rate` stages there.
+/// A private fixture directory under target/. Its `tmp` folder is the CLI's
+/// temporary directory, so tests can see that `--rate` writes nothing there.
 struct TempDir(PathBuf);
 
 impl TempDir {
@@ -63,7 +60,21 @@ impl TempDir {
         if !path.starts_with(&root) || path.parent() != Some(root.as_path()) {
             panic!("test fixture directory escaped its root");
         }
+        directory.create(path.join("tmp")).unwrap();
         Self(path)
+    }
+
+    /// The CLI's temporary directory (`TMPDIR`) for this fixture.
+    fn tmp(&self) -> PathBuf {
+        self.0.join("tmp")
+    }
+
+    /// Everything currently in the CLI's temporary directory.
+    fn temporary_files(&self) -> Vec<PathBuf> {
+        fs::read_dir(self.tmp())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect()
     }
 
     fn report_path(&self) -> String {
@@ -76,21 +87,6 @@ impl TempDir {
 
     fn report(&self) -> Value {
         serde_json::from_str(&self.report_text()).unwrap()
-    }
-
-    /// The `--rate` staging directories currently in this directory.
-    fn staged(&self) -> Vec<PathBuf> {
-        fs::read_dir(&self.0)
-            .unwrap()
-            .map(|entry| entry.unwrap())
-            .filter(|entry| {
-                entry
-                    .file_name()
-                    .to_string_lossy()
-                    .starts_with(STAGED_PREFIX)
-            })
-            .map(|entry| entry.path())
-            .collect()
     }
 }
 
@@ -202,15 +198,15 @@ fn respond(stream: &mut TcpStream, status: &str) {
     );
 }
 
-/// The CLI with piped output. Its temporary directory is `tmp`, so anything
-/// `--rate` stages lands in a fixture directory the test can inspect.
+/// The CLI with piped output. Its temporary directory is the fixture's `tmp`
+/// folder, so a test can check that nothing was written there.
 fn cli(args: &[&str], tmp: &TempDir) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_rusta-pitest"));
     command
         .args(args)
         .env("NO_PROXY", "*")
         .env("no_proxy", "*")
-        .env("TMPDIR", &tmp.0)
+        .env("TMPDIR", tmp.tmp())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -462,8 +458,12 @@ fn rate_runs_fixed_arrivals_through_the_open_loop_engine() {
     for printed in [text, stderr(&output), dir.report_text()] {
         assert!(!printed.contains("GETMARK"), "{printed}");
     }
-    // The staged plan is removed when the run ends.
-    assert!(dir.staged().is_empty(), "{:?}", dir.staged());
+    // The plan is built in memory; nothing goes to the temporary directory.
+    assert!(
+        dir.temporary_files().is_empty(),
+        "{:?}",
+        dir.temporary_files()
+    );
 }
 
 #[test]
@@ -527,7 +527,11 @@ fn rate_post_sends_the_json_body_and_reports_failures() {
         assert!(!printed.contains("QUERYMARK"), "{printed}");
         assert!(!printed.contains("BODYMARK"), "{printed}");
     }
-    assert!(dir.staged().is_empty(), "{:?}", dir.staged());
+    assert!(
+        dir.temporary_files().is_empty(),
+        "{:?}",
+        dir.temporary_files()
+    );
 }
 
 #[test]
@@ -592,66 +596,69 @@ fn rate_applies_the_expected_status() {
     assert_passes_unless_unsent(&output, &report, unsent);
 }
 
-/// SIGTERM and SIGHUP end a run without leaving the staged plan or body behind,
-/// and while the run lasts, only the owner can read them.
+/// `--rate` holds its plan and JSON body in memory: nothing appears in the
+/// CLI's temporary directory while a POST run is in flight. SIGTERM ends the
+/// run at once and publishes no report. (SIGHUP is not tested: a runner
+/// started under `nohup` passes it on as ignored.)
 #[cfg(unix)]
 #[test]
-fn rate_stages_owner_only_files_and_removes_them_when_terminated() {
-    use std::os::unix::fs::PermissionsExt;
+fn rate_writes_nothing_to_disk_and_stops_at_once_when_terminated() {
+    use std::os::unix::process::ExitStatusExt;
 
-    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
-    for signal in ["-TERM", "-HUP"] {
-        let server = Server::start(|_, stream| {
-            thread::sleep(Duration::from_millis(200));
-            respond(stream, "200 OK");
-        });
-        let dir = TempDir::new();
-        let mut child = KillOnDrop(Some(
-            cli(
-                &[
-                    "post",
-                    &format!("{}/slow?token=QUERYMARK", server.url),
-                    "--json",
-                    r#"{"password":"BODYMARK"}"#,
-                    "--rate",
-                    "2",
-                    "--duration-secs",
-                    "4",
-                ],
-                &dir,
-            )
-            .spawn()
-            .unwrap(),
-        ));
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let staged = loop {
-            let staged = dir.staged();
-            // The plan is written last, so the body is already in place.
-            if staged.len() == 1 && staged[0].join("plan.json").is_file() {
-                break staged[0].clone();
-            }
-            assert!(Instant::now() < deadline, "nothing was staged in time");
-            thread::sleep(Duration::from_millis(5));
-        };
-        assert_eq!(mode(&staged), 0o700, "{signal}");
-        assert_eq!(mode(&staged.join("plan.json")), 0o600, "{signal}");
-        assert_eq!(mode(&staged.join("body.json")), 0o600, "{signal}");
-
-        let pid = child.0.as_ref().unwrap().id().to_string();
-        let killed = Command::new("kill")
-            .args([signal, &pid])
-            .status()
-            .expect("this test needs the kill command");
-        assert!(killed.success(), "{signal}");
-        let output = wait(child.0.take().unwrap());
-        server.finish();
-        assert_ne!(output.status.code(), Some(0), "{signal}: {output:?}");
-        assert!(
-            stderr(&output).contains("stopped by a termination signal"),
-            "{signal}: {output:?}"
-        );
-        assert!(dir.staged().is_empty(), "{signal}: {:?}", dir.staged());
+    let arrived = Arc::new(AtomicUsize::new(0));
+    let server_arrived = Arc::clone(&arrived);
+    let server = Server::start(move |_, stream| {
+        server_arrived.fetch_add(1, Ordering::SeqCst);
+        thread::sleep(Duration::from_millis(200));
+        respond(stream, "200 OK");
+    });
+    let dir = TempDir::new();
+    let mut child = KillOnDrop(Some(
+        cli(
+            &[
+                "--output",
+                &dir.report_path(),
+                "post",
+                &format!("{}/slow?token=QUERYMARK", server.url),
+                "--json",
+                r#"{"password":"BODYMARK"}"#,
+                "--rate",
+                "2",
+                "--duration-secs",
+                "4",
+            ],
+            &dir,
+        )
+        .spawn()
+        .unwrap(),
+    ));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while arrived.load(Ordering::SeqCst) == 0 {
+        assert!(Instant::now() < deadline, "no request arrived in time");
+        thread::sleep(Duration::from_millis(5));
     }
+    // The run is under way with its body loaded.
+    assert!(
+        dir.temporary_files().is_empty(),
+        "{:?}",
+        dir.temporary_files()
+    );
+
+    let pid = child.0.as_ref().unwrap().id().to_string();
+    let killed = Command::new("kill")
+        .args(["-TERM", &pid])
+        .status()
+        .expect("this test needs the kill command");
+    assert!(killed.success());
+    let output = wait(child.0.take().unwrap());
+    server.finish();
+    assert_eq!(output.status.signal(), Some(15), "{output:?}");
+    assert!(!Path::new(&dir.report_path()).exists());
+    assert!(
+        dir.temporary_files().is_empty(),
+        "{:?}",
+        dir.temporary_files()
+    );
 }
 
 #[test]
@@ -757,6 +764,10 @@ fn invalid_rate_options_fail_before_connecting() {
         assert!(!error.contains("MARK"), "{error}");
     }
     assert!(server.finish().is_empty());
-    // Nothing is left staged, including after the engine refused a path.
-    assert!(dir.staged().is_empty(), "{:?}", dir.staged());
+    // Nothing reaches the temporary directory, even when the engine refuses a path.
+    assert!(
+        dir.temporary_files().is_empty(),
+        "{:?}",
+        dir.temporary_files()
+    );
 }
