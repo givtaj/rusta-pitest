@@ -247,7 +247,8 @@ pub async fn run(
         let run = RunOptions {
             requests: options.requests,
             duration_secs: options.duration_secs,
-            concurrency: options.concurrency,
+            concurrency: Some(options.concurrency),
+            rate: None,
             timeout_ms: options.timeout_ms,
             expect_status: Some(expected_status),
         };

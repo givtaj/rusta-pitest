@@ -372,7 +372,8 @@ providing it validates the JSON before sending and sets
 | --- | --- | --- |
 | `--requests`, `-n` | `1` | Total requests when no duration is given |
 | `--duration-secs` | None | Seconds to keep starting requests; conflicts with explicit `--requests` |
-| `--concurrency`, `-c` | `1` | Maximum simultaneous requests; capped at request count only in count mode |
+| `--concurrency`, `-c` | `1` | Maximum simultaneous requests; capped at request count only in count mode. With `--rate`, the number of request slots (default and maximum 128) |
+| `--rate` | None | Start requests at this fixed rate per second (open loop), 1 to 2,000; requires `--duration-secs`. See [fixed-rate runs](#fixed-rate-runs-for-latency-work) |
 | `--timeout-ms` | `5000` | Timeout through the full response body |
 | `--expect-status` | Any 2xx for `get`/`post`; preset status for `target` | Require an exact HTTP status; an explicit value overrides a preset |
 
@@ -383,9 +384,11 @@ the command reference.
 
 Exit codes: `0` when every request meets its status and enabled contract checks,
 a profile dry run completes, or the wizard is cancelled; `1` for failed checks
-or runner/report errors; `2` for invalid command-line arguments. Generic requests
-check status codes. SleepAPI profiles can additionally assert response contents
-with `--validate-contract`; any contract failure exits `1`.
+or runner/report errors; `2` for invalid command-line arguments; `3` for a
+`--rate` run that is `inconclusive` because only this client's scheduling lost
+offers. Generic requests check status codes. SleepAPI profiles can additionally
+assert response contents with `--validate-contract`; any contract failure exits
+`1`.
 
 ## Saving JSON reports
 
@@ -415,21 +418,32 @@ Start at concurrency 1–4 and increase cautiously while observing the client an
 target service. No maximum safe concurrency or capacity has been verified; the
 CLI's accepted argument range is not a capacity guarantee.
 
-The terminal report includes request counts, successful responses, unexpected
-statuses, timeouts, transport/body errors, elapsed time, throughput, and
-p50/p95/p99 latency.
+Without `--rate`, direct runs are closed loop. The terminal report includes
+request counts, successful responses, unexpected statuses, timeouts,
+transport/body errors, elapsed time, throughput, and p50/p95/p99/max latency for
+all attempts and for accepted responses only.
 
 - A request finishes when its body has been fully consumed, or when it fails.
   Bodies are drained without retaining the entire response in memory.
 - Every attempted request contributes one latency sample, including failures.
-  Reported HTTP status counts include only responses whose bodies completed.
+  A separate success-only line covers responses that met the status
+  expectation, so fast failures cannot make a server look fast. Each line ends
+  with the exact maximum. Reported HTTP status counts include only responses
+  whose bodies completed.
 - Throughput counts complete HTTP responses per second, including unexpected
   statuses; successful throughput counts only responses meeting the expectation.
   Both use the total run time, including failures and runner overhead.
 - `hdrhistogram` records microseconds with three significant digits; percentiles
   are approximate. Small runs are smoke checks, not stable performance baselines.
 - Workers send their next request after the previous one finishes. This is
-  **closed-loop** load, so slower responses reduce the request rate.
+  **closed-loop** load, so slower responses reduce the request rate. Use
+  `--rate` (below) when latency percentiles matter.
+- With `--requests`, all workers draw from one shared budget, so a worker on a
+  slow connection never leaves the others idle while it works through a fixed
+  share. Workers no longer get equal shares, so a worker whose requests fail
+  immediately (refused or reset connections) can use most of the budget, as in
+  duration mode; a run with many transport errors may end early with few
+  successful samples.
 - With `--duration-secs`, all workers share the same deadline. They stop starting
   new requests at that deadline and let in-flight responses finish under their
   request timeout. Total elapsed time can exceed the requested window; latency
@@ -446,6 +460,65 @@ drawing performance conclusions. For background, see the
 [reqwest client documentation](https://docs.rs/reqwest/latest/reqwest/struct.Client.html),
 [HDR histogram documentation](https://docs.rs/hdrhistogram/latest/hdrhistogram/),
 and [open versus closed load models](https://grafana.com/docs/k6/latest/using-k6/scenarios/concepts/open-vs-closed/).
+
+### Fixed-rate runs for latency work
+
+Closed-loop percentiles hide server stalls: while the server is frozen, workers
+wait instead of sending, so only a handful of slow samples are recorded
+(coordinated omission). For latency percentiles, add `--rate` to `get`, `post`,
+or `target`:
+
+```sh
+rusta-pitest get https://api.example.test/health --rate 50 --duration-secs 30
+```
+
+`--rate PER_SEC` (1 to 2,000) requires `--duration-secs`. The range is what the
+option accepts, not a promise about what this machine can sustain. An offer this
+client could not start on schedule is unsent as `scheduler_late`; a run that lost
+offers only that way prints `Verdict: INCONCLUSIVE` and exits `3`, because that
+is a limit of this client, not a result about the target.
+
+Requests start on a fixed schedule whatever the server's speed, through the same
+open-loop engine as `workload run`. `-c` sets the number of request slots
+(default and maximum 128); leave it at the default for latency work. Each slot
+holds one request, and offers are assigned to the slots in turn. An offer is
+counted as unsent, with its reason, when all slots are in use (`capacity`), when
+its own slot is still busy even though others are free (`actor_busy`; this
+happens whenever a response takes longer than slots ÷ rate seconds), or when the
+client fell behind its own schedule (`scheduler_late`). Any unsent offer means
+the run does not pass.
+
+The terminal shows a short summary; `--output` saves the full workload report
+with a `direct` object describing the request. The summary prints one latency
+line over all completed attempts, failures included, with no success-only line
+or status-code counts; per-request status codes are in the `--output` report's
+evidence records, which are bounded and count any records they drop. Ctrl-C
+drains in-flight requests and still prints a summary and saves a report marked
+`interrupted: true`, which never passes.
+
+URL credentials are rejected. The query is re-encoded as name=value pairs: `+` is
+sent as `%20` and every character outside `A-Z a-z 0-9 - . _ ~` is
+percent-escaped, so a server that reads or signs the raw query string sees a
+different request line than without `--rate`. Existing escapes are decoded and
+written again, so hex digits come out upper-case and escapes of unreserved
+characters are removed. Bare flags, empty pairs, empty names, malformed `%`
+escapes and non-UTF-8 escapes are refused. The plan, the query values and the
+JSON body stay in memory: `--rate` writes nothing to disk except the `--output`
+report.
+
+These limits are checked before any request is sent:
+
+- `--duration-secs` of at most 3,600, and at most 1,000,000 offers per run
+  (rate times duration);
+- `--timeout-ms` of at most 300,000;
+- a `--json` body of at most 65,536 bytes;
+- at most 32 query pairs, with names up to 128 bytes, values up to 4,096 bytes,
+  and 8,192 bytes once encoded;
+- a URL path of at most 8,192 bytes, with no empty segments, encoded slashes or
+  backslashes, encoded control characters, or malformed `%` escapes.
+
+Responses larger than 1 MiB are counted as failed (`response_exceeds_limit`)
+under `--rate`; runs without `--rate` accept them.
 
 ## Development
 

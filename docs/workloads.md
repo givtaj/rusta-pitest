@@ -4,7 +4,8 @@ Introduced in `v0.1.0-alpha.4`, `workload run` executes reviewed JSON plans.
 The walkthrough uses the binary archive, which includes `docs/` and `examples/`.
 The source checkout equivalent of `./rusta-pitest` is
 `cargo run --locked --release --`. Later examples use commands from the source checkout.
-Existing direct benchmarks remain closed loop and generated OpenAPI suites
+Direct benchmarks are closed loop unless `--rate` is given, which runs a
+one-request plan through this engine. Generated OpenAPI suites
 remain once-per-selected-GET/HEAD contract checks. A workload is a separate,
 reviewed JSON plan, not an OpenAPI importer or a recorded production session.
 
@@ -107,7 +108,8 @@ setup request. Both phases count toward the measurement. The denial operation
 passes when it receives the expected HTTP 401. A failed measurement exits
 nonzero and records its verdict. A preflight error exits before sending traffic.
 A successful preview exits zero, and an execution exits zero when the measured
-run passes and any requested report is saved.
+run passes and any requested report is saved. An execution exits `3` when its
+verdict is `inconclusive`; see [Generator limits](#generator-limits-and-inconclusive-runs).
 
 Press Ctrl-C in the fixture terminal when finished. The fixture also accepts the
 synthetic writes used later in this guide. It acknowledges each write independently.
@@ -128,7 +130,7 @@ or `.`. IDs remain visible in reports, so use non-sensitive names.
 | `setup` | Optional ordered `{"actor":"alice","request":"health"}` entries, executed once before the measured clock starts |
 | `max_in_flight` | Global bound, default `16`; group reservations must fit inside it |
 | `timeout_ms`, `drain_timeout_ms` | Full-response request timeout and final drain bound; each defaults to `5000` |
-| `max_start_lag_ms` | Maximum allowed start lateness, default `20`; expired arrivals are skipped |
+| `max_start_lag_ms` | Start-lag allowance, 1–60000 ms, default `20`; an arrival that cannot start within it is skipped as `scheduler_late` |
 | `thresholds` | Optional maximum-based checks with request/group/phase scope |
 | `evidence` | Optional `max_records` and `max_bytes`; defaults `10000` and `2097152` |
 
@@ -359,12 +361,28 @@ does not reduce the offered count. Each actor has one active request/sequence
 and belongs to one group; group capacity is reserved and cannot be borrowed.
 This permits a canary group to retain capacity while another group is busy.
 
-There is no waiting queue, catch-up burst, redirect, automatic retry, or
-environment proxy. An arrival older than `max_start_lag_ms`, or already
-superseded by its next scheduled arrival, becomes `unsent: scheduler_late`.
-The same reason applies if its phase ends before the first request starts,
-even when the configured start-lag allowance extends past that deadline.
-Capacity and actor conflicts become `unsent: capacity` or `actor_busy`. The
+There is no waiting queue, redirect, automatic retry, or environment proxy.
+`max_start_lag_ms` is the only rule that skips an arrival for lateness. An
+arrival whose first request cannot start within that allowance becomes
+`unsent: scheduler_late`. Arrivals that are due but still within it start at
+once, even after their phase or the arrival window has ended, so a late timer
+wake-up costs start lag rather than requests. The cost is a catch-up burst of
+at most rate × allowance after a client pause, and `start_lag` reports it.
+Size `max_in_flight` and the group's actors for that burst at high rates.
+Timers fire on millisecond ticks, so start lag of 1–2 ms is normal and
+allowances of a few milliseconds will skip arrivals. Reports name this policy
+`catch_up_within_start_lag_allowance` in `measurement.late_policy`.
+
+An offer that finds no free client slot or actor becomes `unsent: capacity`
+or `actor_busy`. After a generator pause, the overdue offers start back to
+back. Once that catch-up has started an offer more than 5 ms late in a group,
+the group's later refusals are `unsent: scheduler_late` until no offer is
+overdue: the pause made that burst, so its refusals are attributed to the
+generator, even the few that would also have been refused on time. If the
+catch-up started nothing in the group, the burst took none of its slots, and
+its refusals keep `capacity` or `actor_busy`. Requests started in a catch-up
+still hold their
+slots after it ends, and on-time offers refused then are `capacity`. The
 schedule never slides to accommodate slow responses. A sequence child's
 scheduled timestamp is the original sequence offer, so its start lag and
 scheduled-to-terminal time include dependency wait.
@@ -379,9 +397,16 @@ Plans are capped at 1 MiB, 128 actors/requests, 32 groups, 16 phases, 64 setup
 steps, 64 children per sequence, 512 prepared actor/request pairs, 512 metric
 series, and 1,000,000 offered child requests. Global capacity is at most 256;
 group capacity cannot exceed its actor count. A phase is at most one hour,
-total duration at most 24 hours, and rates at most 10000 arrivals/second/group.
-Timeout/drain limits are 1–300000 ms; start-lag allowance is at most 60000 ms.
-These accepted bounds are not verified service or generator capacity claims.
+total duration at most 24 hours, and rates at most 2000 arrivals/second/group.
+That ceiling is the highest rate the test suite checks in real time: with the
+HTTP call replaced by a stub, a debug build must start every offer at 2000/s
+within the default allowance in one of three one-second attempts. Short
+release runs on one machine also left no offer late at 10,000/s against a
+loopback server, but the suite cannot show that on shared CI runners, so plans
+cannot ask for it.
+Timeout/drain limits are 1–300000 ms; the start-lag allowance is 1–60000 ms.
+None of the accepted bounds, including the rate ceiling, is a verified service
+or generator capacity claim.
 Responses are capped at 1 MiB; oversized responses fail and close without
 unbounded draining. Other responses drain through completion or timeout.
 
@@ -431,6 +456,50 @@ its configured maximum for the series covered by its scope. Uncovered series
 remain strict; all overlapping thresholds must pass. Latency-only thresholds
 do not allow failures. At least one attempt must start, and cancellation or
 interruption cannot be allowed by a rate threshold.
+
+### Generator limits and inconclusive runs
+
+An offer the runner could not start on schedule is unsent with the reason
+`scheduler_late`. That includes a group's slot or actor refusals once its
+catch-up has started an offer more than 5 ms late (see
+[Scheduling and bounds](#scheduling-and-bounds)). A late offer describes the
+load generator on this machine, not the target. Executed workload and capacity reports, including
+`get`, `post` and `target` runs with `--rate`, carry a top-level `verdict` beside `passed`:
+
+| `verdict` | `passed` | Exit code | Meaning |
+| --- | --- | --- | --- |
+| `pass` | `true` | `0` | The run met every rule above. |
+| `fail` | `false` | `1` | The target failed, or the run failed for a reason other than generator losses. |
+| `inconclusive` | `false` | `3` | Only `scheduler_late` losses kept the run from passing. The target was not judged. |
+| `preview` | `null` | `0` | Nothing was sent. |
+
+A report that cannot be saved with `--output` still exits `1`, whatever its
+verdict. The top-level `verdict` is separate from `check_verdict.verdict`,
+which `--report-check` adds and which keeps its own values. Scripts that treat
+any nonzero exit as a failure need no change. Scripts that test for exit code
+`1` exactly should also handle `3`.
+
+A workload run is `inconclusive` when it lost offers to `scheduler_late` and
+the offers that were sent meet the strict default and every threshold, judged
+as if the lost offers had never been planned. A run in which every offer was
+late is also `inconclusive`. A threshold whose maximum is exceeded on the sent
+offers fails the target, however few samples it rests on. A threshold that is
+short of `min_samples` is missing evidence only when its samples plus the late
+offers in its scope reach `min_samples`; otherwise it fails, as it would
+without generator losses. An `unsent_rate` threshold exceeded only because of
+late offers does not fail the target. Any other target failure makes the run
+`fail` even when the generator also lost offers: a failed attempt, an unsent
+`capacity` or `actor_busy` offer (a refusal while that group's generator was
+on schedule), a cancelled request, or an exceeded latency maximum, including
+`start_lag_p95_ms` and `scheduled_p95_ms`. Interrupted, cancelled, and
+setup-failed runs still `fail`.
+
+Workload reports also include `generator.limited` and
+`generator.scheduler_late_unsent`. A run that passes because an `unsent_rate`
+threshold allowed the losses keeps `verdict: pass` and still reports them
+there. An inconclusive result usually means the requested rate is above what
+this machine can schedule. Lower the rate or run from a less loaded machine,
+then repeat.
 
 The `run_id` identifies a report. `wall_anchor_unix_ms` associates measured
 offset zero with wall time for external correlation; durations and evidence
@@ -534,7 +603,8 @@ requests/second, 128 client slots, and 1–120,000 ms per warmup or sustained
 trial. Burst sizes must fit within the configured client slots. The HTTP
 timeout is 1–10,000 ms and the start lag allowance is 1–1,000 ms. The worst
 case including confirmations may offer up to 100,000 requests and budget up
-to 20 minutes for arrival windows and bounded HTTP drains.
+to 20 minutes for arrival windows, start-lag allowances, and bounded HTTP
+drains.
 
 Warmup uses fixed arrivals and drains fully before search starts. Its results
 are reported under `warmup` with `measured: false`. They are excluded from
@@ -542,8 +612,15 @@ both sequences, their pass criteria, and the measured peak. Warmup failures
 are diagnostic. The same HTTP client is reused across all trials.
 
 Each sustained trial offers a fixed request rate over its arrival window.
-Late offers and offers without a client slot count as unsent. Check those
-reasons when the generator hits a limit during a trial. A burst
+Sustained trials and warmup run on the `workload run` scheduler, so the same
+rules apply: an offer is skipped as late only when it cannot start within
+`max_start_lag_ms`, and an offer refused during a catch-up that has started
+offers more than 5 ms late is `scheduler_late`, not `capacity`. Any free client
+slot takes an arrival. Late offers and offers without a client slot
+count as unsent. `scheduler_late` means the generator fell behind its
+schedule, which leaves the trial inconclusive rather than failed. `capacity`
+means every client slot was busy when the offer came due while the generator
+was on schedule, so it counts against the target. A burst
 releases its client tasks from a shared start gate and sends one request
 per task. Actual starts can differ by scheduler and network timing. Each
 trial drains before the next one starts. Ctrl-C stops further admission
@@ -552,22 +629,63 @@ interrupted report when `--output` is set.
 
 A trial passes when every offer completes successfully and, if set,
 successful-request p95 latency is at or below `max_success_p95_ms`. Each
-sequence stops its search at the first failed trial or its configured
-ceiling, then runs two confirmations at its last passing search level, if
+trial reports a `verdict` and a `generator` object with `limited` and
+`scheduler_late_unsent`. A trial is `inconclusive` when its only losses were
+`scheduler_late` offers, no started request was cancelled, and every request
+it completed passed, including the
+latency gate when anything was sent. Latency measured on sent requests is
+target evidence, so a trial that misses the latency gate fails even if the
+generator also lost offers. Otherwise a trial that did not pass is `fail`.
+
+Each sequence stops its search at the first failed trial or its configured
+ceiling. An inconclusive trial never stops the search: its level is added to
+`generator_limited_levels` and the search moves to the next level. The
+sequence then runs two confirmations at its last passing search level, if
 one exists. A failed confirmation leaves that sequence without a repeatedly
-passing level. The sustained and burst sequences search independently.
-Execution exits zero when both sequences establish a repeatedly passing
-level and the report is saved successfully if requested.
+passing level. An inconclusive confirmation also leaves it unconfirmed, and
+adds the level to `generator_limited_levels`. That list is in ascending order
+and covers search and confirmation trials; each trial's `attempt` and
+`verdict` show which. The sustained and burst sequences search independently.
+
+Each sequence reports a `verdict` and whether it was `interrupted`. It is
+`pass` when a level repeats. It is `fail` when a confirmation failed, when a
+search trial failed before any level passed, or when that sequence was cut
+short or skipped because the run was interrupted. Otherwise, when generator
+losses left it unconfirmed, it is `inconclusive`. A sequence with
+`limit_is_lower_bound: true` repeated a level below a generator-limited
+level. The target was not judged at that higher level, so its real limit may
+be higher than `highest_repeatedly_passing_level`. The top-level
+`limit_is_lower_bound` is true when either sequence's is.
+
+The report's top-level `verdict` is `fail` if the run was interrupted or
+either sequence failed, `inconclusive` if either sequence is inconclusive,
+and `pass` otherwise. Execution exits zero when both sequences establish a
+repeatedly passing level and the report is saved successfully if requested.
+It exits `3` when the top-level verdict is `inconclusive`, and `1` for any
+other failure.
 
 The JSON report uses `kind: workload_capacity` and `schema_version: 1`.
 For each sequence, `configured_ceiling` is its largest configured level.
-`first_failure` is null when no search trial failed.
-`highest_repeatedly_passing_level` requires both confirmations to pass and
-is null when the first level fails or any confirmation fails.
+`first_failure` is null when no search trial failed. Inconclusive trials
+never set it; they appear in `generator_limited_levels` instead. If the
+trial at `first_failure` also lost offers to `scheduler_late` (its
+`generator.limited` is true), the target failed while receiving less than
+that level's planned rate. `highest_repeatedly_passing_level` requires both
+confirmations to pass. It is null when no search level passed (every
+searched level failed or was inconclusive), when a confirmation failed or
+was inconclusive, or when that sequence was cut short or skipped by an
+interruption. The sequence `verdict`
+tells a target failure (`fail`) from a generator limit (`inconclusive`).
 Ordered trials report the ceiling and level, attempt type, the measured
 peak number of client requests in flight, status counts, counts with no
-HTTP status, and failure or unsent reasons. HTTP status counts include any
-observed status, including a status received before a response body failed.
+HTTP status, and failure or unsent reasons. `cancelled` counts started
+requests still running when a warmup or sustained trial's drain bound, its
+HTTP timeout plus one second after the arrival window, expired. It is
+normally 0, because each request ends under its own timeout first, and bursts
+always report 0. Cancelled requests have reason `drain_timeout`. `started` is
+`completed + cancelled`. HTTP status counts
+include any observed status, including a status received before a response
+body failed.
 
 `successful_requests_per_sec` divides passing requests by the trial's
 elapsed time including drain. Sustained elapsed time includes the planned
