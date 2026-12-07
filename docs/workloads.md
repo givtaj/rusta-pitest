@@ -128,7 +128,7 @@ or `.`. IDs remain visible in reports, so use non-sensitive names.
 | `setup` | Optional ordered `{"actor":"alice","request":"health"}` entries, executed once before the measured clock starts |
 | `max_in_flight` | Global bound, default `16`; group reservations must fit inside it |
 | `timeout_ms`, `drain_timeout_ms` | Full-response request timeout and final drain bound; each defaults to `5000` |
-| `max_start_lag_ms` | Maximum allowed start lateness, default `20`; the only lateness limit, and later arrivals are skipped |
+| `max_start_lag_ms` | Start-lag allowance, 1–60000 ms, default `20`; an arrival that cannot start within it is skipped as `scheduler_late` |
 | `thresholds` | Optional maximum-based checks with request/group/phase scope |
 | `evidence` | Optional `max_records` and `max_bytes`; defaults `10000` and `2097152` |
 
@@ -360,18 +360,26 @@ and belongs to one group; group capacity is reserved and cannot be borrowed.
 This permits a canary group to retain capacity while another group is busy.
 
 There is no waiting queue, redirect, automatic retry, or environment proxy.
-`max_start_lag_ms` is the only lateness limit. An arrival whose first request
-cannot start within that allowance becomes `unsent: scheduler_late`. Arrivals
-that are due but still within it start at once, even after their phase or the
-arrival window has ended, so a late timer wake-up costs start lag rather than
-requests. The cost is a catch-up burst of at most rate × allowance after a
-client pause, and `start_lag` reports it. Size `max_in_flight` and the group's
-actors for that burst at high rates. Timers fire on millisecond ticks, so start
-lag of 1–2 ms is normal and allowances of a few milliseconds will skip arrivals.
-Capacity and actor conflicts become `unsent: capacity` or `actor_busy`. The
-schedule never slides to accommodate slow responses. A sequence child's
-scheduled timestamp is the original sequence offer, so its start lag and
-scheduled-to-terminal time include dependency wait.
+`max_start_lag_ms` is the only rule that skips an arrival for lateness. An
+arrival whose first request cannot start within that allowance becomes
+`unsent: scheduler_late`. Arrivals that are due but still within it start at
+once, even after their phase or the arrival window has ended, so a late timer
+wake-up costs start lag rather than requests. The cost is a catch-up burst of
+at most rate × allowance after a client pause, and `start_lag` reports it.
+Size `max_in_flight` and the group's actors for that burst at high rates.
+Timers fire on millisecond ticks, so start lag of 1–2 ms is normal and
+allowances of a few milliseconds will skip arrivals. Reports name this policy
+`catch_up_within_start_lag_allowance` in `measurement.late_policy`.
+
+An on-time offer that finds no free client slot or actor becomes
+`unsent: capacity` or `actor_busy`. When the generator has fallen more than
+5 ms behind schedule, it starts the overdue offers back to back; an offer
+refused during that catch-up is recorded as `unsent: scheduler_late` instead,
+because the generator's pause caused the burst. Requests started in a catch-up
+still hold their slots after it ends, and on-time offers refused then are
+`capacity`. The schedule never slides to accommodate slow responses. A
+sequence child's scheduled timestamp is the original sequence offer, so its
+start lag and scheduled-to-terminal time include dependency wait.
 
 After the arrival window, in-flight requests and already admitted sequence
 continuations may finish within `drain_timeout_ms`. At that bound, active
@@ -384,13 +392,15 @@ steps, 64 children per sequence, 512 prepared actor/request pairs, 512 metric
 series, and 1,000,000 offered child requests. Global capacity is at most 256;
 group capacity cannot exceed its actor count. A phase is at most one hour,
 total duration at most 24 hours, and rates at most 2000 arrivals/second/group.
-That ceiling is the highest rate the test suite proves in real time: a debug
-build starts every offer at 2000/s within the default allowance. Short release
-runs on one machine also started every offer at 10,000/s against a loopback
-server, but the suite cannot show that on shared CI runners, so plans cannot
-ask for it.
-Timeout/drain limits are 1–300000 ms; start-lag allowance is at most 60000 ms.
-The other accepted bounds are not verified service or generator capacity claims.
+That ceiling is the highest rate the test suite checks in real time: with the
+HTTP call replaced by a stub, a debug build must start every offer at 2000/s
+within the default allowance in one of three one-second attempts. Short
+release runs on one machine also started every offer at 10,000/s against a
+loopback server, but the suite cannot show that on shared CI runners, so plans
+cannot ask for it.
+Timeout/drain limits are 1–300000 ms; the start-lag allowance is 1–60000 ms.
+None of the accepted bounds, including the rate ceiling, is a verified service
+or generator capacity claim.
 Responses are capped at 1 MiB; oversized responses fail and close without
 unbounded draining. Other responses drain through completion or timeout.
 
@@ -543,7 +553,8 @@ requests/second, 128 client slots, and 1–120,000 ms per warmup or sustained
 trial. Burst sizes must fit within the configured client slots. The HTTP
 timeout is 1–10,000 ms and the start lag allowance is 1–1,000 ms. The worst
 case including confirmations may offer up to 100,000 requests and budget up
-to 20 minutes for arrival windows and bounded HTTP drains.
+to 20 minutes for arrival windows, start-lag allowances, and bounded HTTP
+drains.
 
 Warmup uses fixed arrivals and drains fully before search starts. Its results
 are reported under `warmup` with `measured: false`. They are excluded from
@@ -552,10 +563,13 @@ are diagnostic. The same HTTP client is reused across all trials.
 
 Each sustained trial offers a fixed request rate over its arrival window.
 Sustained trials and warmup run on the `workload run` scheduler, so the same
-rule applies: an offer is late only when it cannot start within
-`max_start_lag_ms`. Any free client slot takes an arrival. Late offers and
-offers without a client slot count as unsent. Check those reasons when the
-generator hits a limit during a trial. A burst
+rules apply: an offer is skipped as late only when it cannot start within
+`max_start_lag_ms`, and an offer refused while the generator catches up after
+falling more than 5 ms behind is `scheduler_late`, not `capacity`. Any free
+client slot takes an arrival. Late offers and offers without a client slot
+count as unsent and fail the trial. Check those reasons when a trial fails:
+`scheduler_late` means the generator fell behind its schedule, and `capacity`
+means every client slot was busy on schedule. A burst
 releases its client tasks from a shared start gate and sends one request
 per task. Actual starts can differ by scheduler and network timing. Each
 trial drains before the next one starts. Ctrl-C stops further admission
@@ -579,9 +593,12 @@ is null when the first level fails or any confirmation fails.
 Ordered trials report the ceiling and level, attempt type, the measured
 peak number of client requests in flight, status counts, counts with no
 HTTP status, and failure or unsent reasons. `cancelled` counts started
-requests that a sustained trial's drain bound, its HTTP timeout plus one
-second, stopped before their own timeout. HTTP status counts include any
-observed status, including a status received before a response body failed.
+requests still running when a warmup or sustained trial's drain bound, its
+HTTP timeout plus one second after the arrival window, expired. It is
+normally 0, because each request ends under its own timeout first, and bursts
+always report 0. `started` is `completed + cancelled`. HTTP status counts
+include any observed status, including a status received before a response
+body failed.
 
 `successful_requests_per_sec` divides passing requests by the trial's
 elapsed time including drain. Sustained elapsed time includes the planned

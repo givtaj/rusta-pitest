@@ -3,17 +3,32 @@
 ## Unreleased
 
 - Fix the open-loop scheduler dropping its own requests above roughly 100–200
-  arrivals/second. `max_start_lag_ms` is now the only lateness limit: an
-  arrival is no longer skipped because the next one is due, or because its
-  phase or the arrival window ended, while it can still start within the
-  allowance. A client pause now causes a catch-up burst of at most
-  rate × allowance, shown in `start_lag`. Workload reports name this policy
-  `catch_up_within_start_lag_allowance`.
+  arrivals/second. `max_start_lag_ms` is now the only rule that skips an
+  arrival for lateness: an arrival is no longer skipped because the next one
+  is due, or because its phase or the arrival window ended, while it can still
+  start within the allowance. A client pause now causes a catch-up burst of at
+  most rate × allowance, shown in `start_lag`. Workload reports name this
+  policy `catch_up_within_start_lag_allowance` in `measurement.late_policy`
+  (was `skip_expired_no_catch_up`).
+- An offer refused for a client slot or actor while the generator catches up
+  after falling more than 5 ms behind schedule is now `unsent: scheduler_late`
+  instead of `capacity` or `actor_busy`, because the generator's pause caused
+  that burst. On-time refusals keep their reasons.
 - Accept at most 2,000 arrivals/second per workload group, down from 10,000.
-  A real-time test proves that rate; higher rates are no longer accepted.
+  Higher rates fail validation with `workload_rate_limit`. A real-time test
+  checks that the scheduler, with the HTTP call replaced by a stub, starts
+  every offer at that rate; it is not a target or generator capacity claim.
+- A `max_start_lag_ms` of 0 is now rejected; the allowance is 1–60000 ms.
+- Ctrl-C during the final drain no longer extends the drain deadline.
 - `workload capacity` sustained trials and warmup run on the `workload run`
   scheduler instead of a separate copy, and any free client slot takes an
-  arrival. Trial counts add `cancelled`.
+  arrival. Trial counts add `cancelled`, the started requests still running at
+  the trial's drain bound (its HTTP timeout plus one second), and `started` is
+  `completed + cancelled`. The plan budget now includes each trial's start-lag
+  allowance and drain margin.
+- Report schema versions stay at 2 for workload reports and 1 for capacity
+  reports: the changes above add a count or change the `late_policy` value,
+  and are listed here.
 
 ## 0.1.0-alpha.11 — First Signal
 

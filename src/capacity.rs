@@ -114,9 +114,14 @@ impl Plan {
             + repeats * offers(self.sustained.duration_ms, rate_ceiling)
             + bursts.iter().map(|size| u64::from(*size)).sum::<u64>()
             + repeats * u64::from(burst_ceiling);
+        // Fixed-rate trials (warmup, sustained levels and their confirmations)
+        // may also start offers up to the allowance late and drain for their
+        // HTTP timeout plus a margin.
+        let fixed_rate_trials = 1 + rates.len() as u64 + repeats;
         let total_ms = self.warmup.duration_ms
             + self.sustained.duration_ms * (rates.len() as u64 + repeats)
-            + self.timeout_ms * (1 + rates.len() as u64 + bursts.len() as u64 + 2 * repeats);
+            + self.timeout_ms * (1 + rates.len() as u64 + bursts.len() as u64 + 2 * repeats)
+            + (self.max_start_lag_ms + workload::FIXED_RATE_DRAIN_MARGIN_MS) * fixed_rate_trials;
         if total_offers > MAX_TOTAL_OFFERS || total_ms > MAX_TOTAL_MS {
             return Err("capacity_total_budget_exceeded".into());
         }
@@ -559,4 +564,47 @@ pub async fn run(options: CapacityOptions) -> Result<Value, String> {
     report["passed"] =
         json!(!runner.interrupted && sustained.repeated.is_some() && bursts.repeated.is_some());
     Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fixed_rate_runs_keep_capacity_reason_names_and_count_cancelled_as_started() {
+        let run = FixedRateRun {
+            offered: 10,
+            completed: 5,
+            passed: 4,
+            cancelled: 1,
+            unsent: 4,
+            reasons: BTreeMap::from([
+                ("run_cancelled".into(), 3),
+                ("scheduler_late".into(), 1),
+                ("timeout".into(), 1),
+                ("drain_timeout".into(), 1),
+            ]),
+            by_status: BTreeMap::from([(200, 4)]),
+            no_status: 1,
+            latency: Histogram::new(3).unwrap(),
+            latency_max_us: 0,
+            success_latency: Histogram::new(3).unwrap(),
+            success_max_us: 0,
+            peak_in_flight: 2,
+            elapsed: Duration::from_secs(1),
+            interrupted: true,
+            signal_failed: false,
+        };
+        let trial = Trial::from_fixed_rate(10, run);
+        assert!(!trial.passed());
+        let report = trial.json("search", None, 10);
+        let counts = &report["counts"];
+        assert_eq!(counts["started"], 6);
+        assert_eq!(counts["cancelled"], 1);
+        assert_eq!(counts["failed"], 1);
+        assert_eq!(
+            counts["reasons"],
+            json!({"drain_timeout": 1, "run_interrupted": 3, "scheduler_late": 1, "timeout": 1})
+        );
+    }
 }

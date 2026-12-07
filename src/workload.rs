@@ -27,9 +27,18 @@ const MAX_PLAN_BYTES: u64 = 1024 * 1024;
 const MAX_OFFERS: u64 = 1_000_000;
 const MAX_SERIES: usize = 512;
 const MAX_PREPARED_PAIRS: usize = 512;
-/// The highest accepted arrival rate per group. A real-time test offers this
-/// rate and requires every offer to start within the default allowance.
+/// The highest accepted arrival rate per group. A real-time test runs the
+/// scheduler alone at this rate, with the HTTP call replaced by a stub, and
+/// requires one of three one-second attempts to start every offer within the
+/// default allowance. It is not a claim about any target or about HTTP work.
 pub(crate) const MAX_RATE: u32 = 2_000;
+/// A fixed-rate trial's drain bound is its HTTP timeout plus this margin, so
+/// every admitted request ends under its own timeout first.
+pub(crate) const FIXED_RATE_DRAIN_MARGIN_MS: u64 = 1_000;
+/// An offer this far behind schedule means the generator itself paused.
+/// Healthy start lag on a loopback target was 1.5–2 ms at p95 and 2–8 ms at
+/// p99, so 5 ms rarely trips on an ordinary timer tick.
+const CATCH_UP_LAG: Duration = Duration::from_millis(5);
 
 pub struct Options {
     pub plan: PathBuf,
@@ -334,7 +343,7 @@ struct Active {
     phase: String,
     scheduled: Instant,
     /// The first request must start by this instant: `scheduled` plus the
-    /// start-lag allowance, which is the only lateness limit.
+    /// start-lag allowance, the only rule that skips an offer for lateness.
     start_by: Instant,
     actual_started: Arc<Mutex<Option<Instant>>>,
     steps: Vec<Step>,
@@ -677,7 +686,7 @@ fn validate(plan: &Plan) -> Result<(), String> {
         || plan.timeout_ms > 300_000
         || plan.drain_timeout_ms == 0
         || plan.drain_timeout_ms > 300_000
-        || plan.max_start_lag_ms > 60_000
+        || !(1..=60_000).contains(&plan.max_start_lag_ms)
         || plan.evidence.max_records > 100_000
         || plan.evidence.max_bytes > 64 * 1024 * 1024
     {
@@ -1322,6 +1331,10 @@ async fn drive(
     let mut tasks = JoinSet::<TaskResult>::new();
     let mut next_task = 0u64;
     let mut capture_incomplete = interrupted;
+    // Set when an offer starts more than `CATCH_UP_LAG` behind schedule, and
+    // kept until no offer is overdue. Offers refused in that time were refused
+    // because of the generator's pause, not the target or the plan's sizing.
+    let mut catching_up = false;
     loop {
         let now = Instant::now();
         let next = cursors
@@ -1330,6 +1343,9 @@ async fn drive(
             .filter(|(_, cursor)| cursor.next < cursor.total)
             .min_by_key(|(_, cursor)| cursor.offset_ns())
             .map(|(index, cursor)| (index, origin + Duration::from_nanos(cursor.offset_ns())));
+        if next.is_none_or(|(_, at)| at > now) {
+            catching_up = false;
+        }
         // Every offer is due before the window end. Offers still pending at
         // that point are dispatched or marked late at once, by their own
         // start-lag allowance, before the drain begins.
@@ -1388,7 +1404,9 @@ async fn drive(
             result=&mut *signal,if !interrupted=>{
                 signal_failed|=result.is_err();
                 interrupted=true;capture_incomplete=true;stopping=true;
-                drain_end=Some(Instant::now()+Duration::from_millis(plan.drain_timeout_ms));
+                // An interrupt during the drain must not extend its deadline.
+                let deadline=Instant::now()+Duration::from_millis(plan.drain_timeout_ms);
+                drain_end=Some(drain_end.map_or(deadline,|current| current.min(deadline)));
             },
             // An offer that is already due needs no timer tick.
             _ = async {
@@ -1408,16 +1426,19 @@ async fn drive(
                     request.actor = free.clone();
                 }
                 let now = Instant::now();
-                // The start-lag allowance is the only lateness limit, including
-                // across phase boundaries and the window end. A due backlog is
-                // caught up within it, so a late timer tick costs no offer.
+                catching_up |= now.saturating_duration_since(request.scheduled) > CATCH_UP_LAG;
+                // The start-lag allowance is the only rule that skips an offer
+                // for lateness, including across phase boundaries and the
+                // window end. A due backlog is caught up within it, so a late
+                // timer tick costs no offer. A slot or actor refusal during
+                // that catch-up is the generator's, so it is labeled late too.
                 let expired = now > request.start_by;
                 let reason = if expired {
                     Some("scheduler_late")
                 } else if group_active.get(&request.group).copied().unwrap_or(0) >= plan.groups[&request.group].max_in_flight {
-                    Some("capacity")
+                    Some(if catching_up { "scheduler_late" } else { "capacity" })
                 } else if actor_active.contains(&request.actor) {
-                    Some("actor_busy")
+                    Some(if catching_up { "scheduler_late" } else { "actor_busy" })
                 } else {
                     None
                 };
@@ -1542,8 +1563,7 @@ async fn fixed_rate_with_executor(
         max_in_flight: trial.max_in_flight,
         timeout_ms: trial.timeout_ms,
         max_start_lag_ms: trial.max_start_lag_ms,
-        // Each admitted request ends under its own HTTP timeout first.
-        drain_timeout_ms: trial.timeout_ms + 1_000,
+        drain_timeout_ms: trial.timeout_ms + FIXED_RATE_DRAIN_MARGIN_MS,
         thresholds: Vec::new(),
         evidence: EvidenceOptions {
             max_records: 0,
@@ -2062,6 +2082,10 @@ mod tests {
             let counts = report["counts"].clone();
             assert_eq!(counts["offered"], u64::from(MAX_RATE), "{counts}");
             if counts["started"] == counts["offered"] && counts["unsent"] == 0 {
+                if !attempts.is_empty() {
+                    // Shown with --nocapture, so retries on CI-like hosts are visible.
+                    eprintln!("the ceiling test passed after failed attempts: {attempts:?}");
+                }
                 return;
             }
             attempts.push(counts);
@@ -2088,8 +2112,15 @@ mod tests {
         })
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn capacity_trials_run_on_the_workload_engine_with_interchangeable_slots() {
+    /// One capacity trial of `GET /ready` with two client slots and a 20 ms
+    /// allowance.
+    async fn ready_trial(
+        rate: u32,
+        duration_ms: u64,
+        timeout_ms: u64,
+        mut signal: Signal,
+        executor: Executor,
+    ) -> FixedRateRun {
         let request: RequestSpec =
             serde_json::from_value(json!({"method":"GET","path":"/ready"})).unwrap();
         let prepared = Arc::new(
@@ -2102,26 +2133,57 @@ mod tests {
             )
             .unwrap(),
         );
-        let mut signal: Signal = Box::pin(std::future::pending());
-        // Offers at 0, 100 and 200 ms. The first holds slot-0 until 250 ms, so
-        // round-robin would refuse the third; any free slot takes it instead.
-        let run = fixed_rate_with_executor(
+        fixed_rate_with_executor(
             FixedRate {
                 operation: "ready",
                 request: &request,
                 prepared: &prepared,
-                duration_ms: 300,
-                rate: 10,
+                duration_ms,
+                rate,
                 max_in_flight: 2,
-                timeout_ms: 1000,
+                timeout_ms,
                 max_start_lag_ms: 20,
             },
-            &workload_http::client(1000).unwrap(),
+            &workload_http::client(timeout_ms).unwrap(),
             &mut signal,
-            slow_first_http,
+            executor,
         )
         .await
-        .unwrap();
+        .unwrap()
+    }
+
+    fn no_interrupt() -> Signal {
+        Box::pin(std::future::pending())
+    }
+
+    fn interrupt_after(ms: u64) -> Signal {
+        Box::pin(async move {
+            tokio::time::sleep(Duration::from_millis(ms)).await;
+            Ok(())
+        })
+    }
+
+    fn stuck_http(
+        _group: String,
+        _client: Client,
+        _request: Arc<PreparedRequest>,
+    ) -> ExecuteFuture {
+        Box::pin(async move {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            Outcome {
+                passed: true,
+                status: Some(200),
+                reason: "passed",
+                response_complete: true,
+            }
+        })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn capacity_trials_run_on_the_workload_engine_with_interchangeable_slots() {
+        // Offers at 0, 100 and 200 ms. The first holds slot-0 until 250 ms, so
+        // round-robin would refuse the third; any free slot takes it instead.
+        let run = ready_trial(10, 300, 1000, no_interrupt(), slow_first_http).await;
         assert_eq!(
             (run.offered, run.completed, run.passed, run.unsent),
             (3, 3, 3, 0)
@@ -2135,6 +2197,127 @@ mod tests {
         assert_eq!(run.peak_in_flight, 2);
         assert_eq!(run.elapsed, Duration::from_millis(300));
         assert!(!run.interrupted && !run.signal_failed);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn capacity_trial_interrupt_stops_admission_and_leaves_later_offers_unsent() {
+        // Offers every 100 ms take 10 ms each, so two finish before 150 ms.
+        let run = ready_trial(10, 1000, 1000, interrupt_after(150), fake_http).await;
+        assert_eq!(
+            (run.offered, run.completed, run.passed, run.cancelled),
+            (10, 2, 2, 0)
+        );
+        assert_eq!(run.unsent, 8);
+        assert_eq!(run.reasons, BTreeMap::from([("run_cancelled".into(), 8)]));
+        assert!(run.interrupted && !run.signal_failed);
+        assert_eq!(run.elapsed, Duration::from_millis(150));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn capacity_trial_without_an_interrupt_handler_sends_nothing() {
+        let signal: Signal = Box::pin(async { Err(std::io::Error::other("no handler")) });
+        let run = ready_trial(10, 1000, 1000, signal, fake_http).await;
+        assert_eq!((run.offered, run.completed, run.unsent), (10, 0, 10));
+        assert!(run.interrupted && run.signal_failed);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn capacity_drain_cancels_at_its_bound_and_an_interrupt_cannot_extend_it() {
+        // One offer at 0 ms that never answers. The window ends at 100 ms and
+        // the drain bound, a 50 ms timeout plus the margin, at 1,150 ms. An
+        // interrupt at 500 ms would otherwise restart it and end at 1,550 ms.
+        for interrupt in [None, Some(500)] {
+            let signal = interrupt.map_or_else(no_interrupt, interrupt_after);
+            let run = ready_trial(10, 100, 50, signal, stuck_http).await;
+            assert_eq!(
+                (run.offered, run.completed, run.cancelled, run.unsent),
+                (1, 0, 1, 0),
+                "{interrupt:?}"
+            );
+            assert_eq!(run.elapsed, Duration::from_millis(1150), "{interrupt:?}");
+            assert_eq!(run.interrupted, interrupt.is_some());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_late_tick_starts_every_offer_still_within_the_allowance() {
+        // The removed supersede rule skipped every due offer except the newest,
+        // so one 10 ms pause at 1,000/s lost nine offers. Past the default
+        // 20 ms allowance, offers are still skipped.
+        let mut value = minimal_value();
+        let actors: Vec<_> = (0..64).map(|index| format!("a{index}")).collect();
+        value["actors"] = actors
+            .iter()
+            .map(|name| (name.clone(), json!({})))
+            .collect();
+        value["groups"]["load"] = json!({"actors":actors,"max_in_flight":64,"requests":["read"]});
+        value["max_in_flight"] = json!(64);
+        value["phases"] = json!([{"name":"late_tick","duration_ms":100,"rates":{"load":1000}}]);
+        for (pause_ms, late) in [(10, 0), (30, 9)] {
+            let options = options(value.clone());
+            let path = options.plan.clone();
+            let handle = tokio::spawn(run_with_executor(options, fake_http));
+            tokio::task::yield_now().await;
+            tokio::time::advance(Duration::from_millis(pause_ms)).await;
+            let report = handle.await.unwrap().unwrap();
+            std::fs::remove_file(path).unwrap();
+            let counts = &report["counts"];
+            assert_eq!(counts["offered"], 100, "{counts}");
+            assert_eq!(counts["started"], 100 - late, "{counts}");
+            assert_eq!(counts["unsent"], late, "{counts}");
+            assert_eq!(
+                counts["reasons"]["scheduler_late"].as_u64().unwrap_or(0),
+                late,
+                "{counts}"
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn refusals_during_catch_up_are_scheduler_late_and_on_time_refusals_stay_capacity() {
+        // Four slots, each held for 1,000 ms, so no slot frees in the window.
+        let mut value = minimal_value();
+        let actors: Vec<_> = (0..4).map(|index| format!("a{index}")).collect();
+        value["actors"] = actors
+            .iter()
+            .map(|name| (name.clone(), json!({})))
+            .collect();
+        value["groups"] = json!({"slow":{"actors":actors,"max_in_flight":4,"requests":["read"]}});
+        value["max_in_flight"] = json!(4);
+        value["max_start_lag_ms"] = json!(200);
+        value["drain_timeout_ms"] = json!(2000);
+        value["phases"] = json!([{"name":"catch_up","duration_ms":300,"rates":{"slow":1000}}]);
+        // After a 150 ms pause, offers 1-3 take the free slots and 4-150 are
+        // refused while catching up, including the newest ones whose own lag
+        // is under 5 ms. Offers 151-299 are refused on time. Without the
+        // pause, every refusal is on time.
+        for (pause_ms, late, capacity, max_lag_ms) in [(150, 147, 149, 149.0), (0, 0, 296, 0.0)] {
+            let options = options(value.clone());
+            let path = options.plan.clone();
+            let handle = tokio::spawn(run_with_executor(options, fake_http));
+            tokio::task::yield_now().await;
+            tokio::time::advance(Duration::from_millis(pause_ms)).await;
+            let report = handle.await.unwrap().unwrap();
+            std::fs::remove_file(path).unwrap();
+            let counts = &report["counts"];
+            let reason = |name: &str| counts["reasons"][name].as_u64().unwrap_or(0);
+            assert_eq!(
+                (counts["offered"].as_u64(), counts["started"].as_u64()),
+                (Some(300), Some(4)),
+                "{counts}"
+            );
+            assert_eq!(
+                (
+                    reason("scheduler_late"),
+                    reason("capacity"),
+                    reason("actor_busy")
+                ),
+                (late, capacity, 0),
+                "{counts}"
+            );
+            let lag = report["metrics"]["start_lag"]["max_ms"].as_f64().unwrap();
+            assert!((max_lag_ms..=max_lag_ms + 1.0).contains(&lag), "{lag}");
+        }
     }
 
     #[test]
@@ -2383,7 +2566,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn expired_slots_are_unsent_without_a_catch_up_burst() {
+    async fn offers_older_than_the_allowance_are_unsent_after_a_pause() {
         let options = options(minimal_value());
         let path = options.plan.clone();
         let handle = tokio::spawn(run_with_executor(options, fake_http));

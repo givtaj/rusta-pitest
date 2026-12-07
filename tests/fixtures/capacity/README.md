@@ -31,3 +31,5 @@ both confirmations at 4/s passed. After the first burst failure at size 6,
 both confirmations at size 2 passed. The six-wide burst recorded two 200s,
 four 503s, a 42 ms median across all attempts, and a 344 ms median for successful
 reads. Timings, throughput, and observed client overlap vary by run.
+The sample predates `counts.cancelled`; current builds add it to every trial
+and report `started` as `completed + cancelled`.
