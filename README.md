@@ -4,13 +4,14 @@ Use rusta-pitest to check the status of an HTTP endpoint, validate responses
 against an OpenAPI contract, or measure latency under load. Each run can save
 a versioned JSON report.
 
-Start with the [local HTTP demo](#try-one-http-check) on alpha.10 or the
-[bundled workload preview](#preview-a-workload) on alpha.9. To find the
-right command for your API, see [Choose an API check](docs/README.md).
+Start with the [local HTTP demo](#try-one-http-check). To see whether a
+specific actor received its expected response fields, try the
+[alpha.11 First Signal walkthrough](docs/releases/v0.1.0-alpha.11.md).
+Find other commands in [Choose an API check](docs/README.md).
 
 ## Try one HTTP check
 
-From an extracted [alpha.10 archive](#install-the-alpha), run `./rusta-pitest demo`.
+From an extracted [alpha.10 or later archive](#install-the-alpha), run `./rusta-pitest demo`.
 From this source checkout with Rust installed, run the following command.
 
 ```sh
@@ -68,21 +69,24 @@ To execute all 32 requests against a local fixture, follow the
 
 ## Install the alpha
 
-When the [alpha.10 release assets](https://github.com/givtaj/rusta-pitest/releases/tag/v0.1.0-alpha.10)
-are available, download `SHA256SUMS` and the archive for your platform.
-Until then, use the [published alpha.9 release](https://github.com/givtaj/rusta-pitest/releases/tag/v0.1.0-alpha.9)
-and substitute `alpha.9` in the commands below. The Linux x86_64 binary
+From [GitHub Releases](https://github.com/givtaj/rusta-pitest/releases),
+download `SHA256SUMS` and the archive for your platform from the same release.
+For First Signal, choose `v0.1.0-alpha.11` when its archives are listed.
+Until then, use the source checkout for First Signal or the
+[published alpha.10](https://github.com/givtaj/rusta-pitest/releases/tag/v0.1.0-alpha.10)
+for the local HTTP demo. The Linux x86_64 binary
 requires Ubuntu 24.04 or a compatible glibc environment. The macOS binary
 targets Apple silicon. CLI options and JSON report schemas may change in later
 alpha versions.
 
-Compute the digest of the downloaded archive using the command for your platform.
+Compute the digest with the command for your platform. If you downloaded
+alpha.10, substitute `alpha.10` in the archive filename.
 
 ```sh
 # macOS arm64
-shasum -a 256 rusta-pitest-v0.1.0-alpha.10-aarch64-apple-darwin.tar.gz
+shasum -a 256 rusta-pitest-v0.1.0-alpha.11-aarch64-apple-darwin.tar.gz
 # Linux x86_64
-sha256sum rusta-pitest-v0.1.0-alpha.10-x86_64-unknown-linux-gnu.tar.gz
+sha256sum rusta-pitest-v0.1.0-alpha.11-x86_64-unknown-linux-gnu.tar.gz
 ```
 
 Compare the complete digest and filename with the matching line in
@@ -96,7 +100,7 @@ current stable Rust toolchain.
 
 ```sh
 cargo install --locked --git https://github.com/givtaj/rusta-pitest.git \
-  --tag v0.1.0-alpha.10 rusta-pitest
+  --tag v0.1.0-alpha.11 rusta-pitest
 rusta-pitest --version
 ```
 
@@ -104,7 +108,7 @@ This alpha is distributed through GitHub; no crates.io publication is required.
 The repository development examples below use `cargo run --release -- ...`;
 after installation, use `rusta-pitest ...` with the same arguments.
 
-See the [alpha.10 release notes](docs/releases/v0.1.0-alpha.10.md),
+See the [alpha.11 release notes](docs/releases/v0.1.0-alpha.11.md),
 [release thresholds](docs/release-policy.md), and [changelog](CHANGELOG.md).
 The release thresholds govern release quality. Authored workloads additionally
 provide per-run latency and failure thresholds; direct benchmarks and generated

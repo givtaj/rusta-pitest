@@ -1,0 +1,30 @@
+{
+  "workload_version": 1,
+  "actors": {
+    "reader": {
+      "headers_env": {"Cookie": "RUSTA_DEMO_CASE_COOKIE"},
+      "fixtures": {
+        "case_id": {"env": "RUSTA_DEMO_CASE_ID", "type": "string"},
+        "view": {"env": "RUSTA_DEMO_CASE_VIEW", "type": "string"},
+        "expected_tenants": {"env": "RUSTA_DEMO_CASE_TENANTS", "type": "array"}
+      }
+    }
+  },
+  "requests": {
+    "read": {
+      "method": "GET",
+      "path": {"segments": ["cases", {"fixture": "case_id"}]},
+      "query": [{"name": "view", "value": {"fixture": "view"}}],
+      "response_schema": {
+        "type": "object", "required": ["id", "tenants"],
+        "properties": {"id": {"type": "string"}, "tenants": {"type": "array"}}
+      },
+      "expect_fields": [
+        {"pointer": "/tenants", "equals_set": {"fixture": "expected_tenants"}},
+        {"pointer": "/id", "equals": {"fixture": "case_id"}}
+      ]
+    }
+  },
+  "groups": {"reads": {"actors": ["reader"], "requests": ["read"], "max_in_flight": 1}},
+  "phases": [{"name": "check", "duration_ms": 1000, "rates": {"reads": 1}}]
+}

@@ -268,47 +268,14 @@ A missing or mismatched field fails with `response_field_mismatch`. Fixture
 values and environment-variable names stay out of runner reports and diagnostics.
 Paths and queries still go to the target and may appear in its access logs.
 
-Save this synthetic plan as `actor-fixtures.json` and start the loopback fixture
-from [the first section](#try-a-synthetic-local-workload).
-
-```json
-{
-  "workload_version": 1,
-  "actors": {
-    "reader": {
-      "headers_env": {"Cookie": "RUSTA_DEMO_CASE_COOKIE"},
-      "fixtures": {
-        "case_id": {"env": "RUSTA_DEMO_CASE_ID", "type": "string"},
-        "view": {"env": "RUSTA_DEMO_CASE_VIEW", "type": "string"},
-        "expected_tenants": {"env": "RUSTA_DEMO_CASE_TENANTS", "type": "array"}
-      }
-    }
-  },
-  "requests": {
-    "read": {
-      "method": "GET",
-      "path": {"segments": ["cases", {"fixture": "case_id"}]},
-      "query": [{"name": "view", "value": {"fixture": "view"}}],
-      "response_schema": {
-        "type": "object", "required": ["id", "tenants"],
-        "properties": {"id": {"type": "string"}, "tenants": {"type": "array"}}
-      },
-      "expect_fields": [
-        {"pointer": "/tenants", "equals_set": {"fixture": "expected_tenants"}},
-        {"pointer": "/id", "equals": {"fixture": "case_id"}}
-      ]
-    }
-  },
-  "groups": {"reads": {"actors": ["reader"], "requests": ["read"], "max_in_flight": 1}},
-  "phases": [{"name": "check", "duration_ms": 1000, "rates": {"reads": 1}}]
-}
-```
+Use the [bundled actor plan](../examples/actor-fixtures.json) and start the
+loopback fixture from [the first section](#try-a-synthetic-local-workload).
 
 ```sh
-cargo run --locked -- workload run actor-fixtures.json
+cargo run --locked -- workload run examples/actor-fixtures.json
 export RUSTA_DEMO_CASE_ID='"demo-case"' RUSTA_DEMO_CASE_VIEW='"summary"'
 export RUSTA_DEMO_CASE_TENANTS='[101,202]' RUSTA_DEMO_CASE_COOKIE='session=alice'
-cargo run --locked -- workload run actor-fixtures.json \
+cargo run --locked -- workload run examples/actor-fixtures.json \
   --execute --base-url http://127.0.0.1:8001 --operation read
 ```
 
@@ -490,14 +457,15 @@ or failure to publish the report can still prevent an artifact from being saved.
 
 ### Report a verdict for required field checks
 
-On this development branch, `workload run --report-check ACTOR/OPERATION`
+From alpha.11, `workload run --report-check ACTOR/OPERATION`
 adds `check_verdict` to the workload JSON on stdout and in `--output`.
 Repeat the option to select more pairs. Each pair must occur in a measured
 group and its operation must declare `expect_fields`. Selections must be
-unique. This example previews the private actor fixtures example above.
+unique. Preview the [bundled actor plan](../examples/actor-fixtures.json)
+with one selected check.
 
 ```sh
-cargo run --locked -- workload run actor-fixtures.json --report-check reader/read
+cargo run --locked -- workload run examples/actor-fixtures.json --report-check reader/read
 ```
 
 For execution, add the same selection to your usual reviewed `--execute`
