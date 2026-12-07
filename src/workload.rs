@@ -24,6 +24,9 @@ const MAX_PLAN_BYTES: u64 = 1024 * 1024;
 const MAX_OFFERS: u64 = 1_000_000;
 const MAX_SERIES: usize = 512;
 const MAX_PREPARED_PAIRS: usize = 512;
+/// The highest accepted arrival rate per group. A real-time test offers this
+/// rate and requires every offer to start within the default allowance.
+pub(crate) const MAX_RATE: u32 = 2_000;
 
 pub struct Options {
     pub plan: PathBuf,
@@ -290,7 +293,6 @@ struct Cursor {
     group: String,
     phase: String,
     phase_start_ns: u64,
-    phase_end_ns: u64,
     rate: u32,
     next: u64,
     total: u64,
@@ -301,10 +303,6 @@ impl Cursor {
         self.phase_start_ns
             + ((u128::from(self.next) * 1_000_000_000) / u128::from(self.rate)) as u64
     }
-    fn next_offset_ns(&self) -> u64 {
-        self.phase_start_ns
-            + ((u128::from(self.next + 1) * 1_000_000_000) / u128::from(self.rate)) as u64
-    }
 }
 
 struct Active {
@@ -312,7 +310,9 @@ struct Active {
     group: String,
     phase: String,
     scheduled: Instant,
-    phase_end: Instant,
+    /// The first request must start by this instant: `scheduled` plus the
+    /// start-lag allowance, which is the only lateness limit.
+    start_by: Instant,
     actual_started: Arc<Mutex<Option<Instant>>>,
     steps: Vec<Step>,
     step: usize,
@@ -327,7 +327,7 @@ enum TaskResult {
         started: Instant,
         finished: Instant,
     },
-    PhaseExpired {
+    StartLagExpired {
         id: u64,
     },
 }
@@ -350,7 +350,7 @@ impl TaskResult {
                 recorder.finish(&request, &outcome, started, finished);
                 (request, Some(outcome))
             }
-            Self::PhaseExpired { id } => {
+            Self::StartLagExpired { id } => {
                 let request = active.remove(&id).expect("tracked request");
                 // Dispatch reserved a slot, but the executor was never called.
                 recorder
@@ -686,7 +686,7 @@ fn validate(plan: &Plan) -> Result<(), String> {
         total_duration += phase.duration_ms;
         for (name, rate) in &phase.rates {
             let group = plan.groups.get(name).ok_or("unknown_workload_group")?;
-            if *rate > 10_000 {
+            if *rate > MAX_RATE {
                 return Err("workload_rate_limit".into());
             }
             total_requests += offers(phase.duration_ms, *rate) * group.sequence.len().max(1) as u64;
@@ -811,21 +811,19 @@ fn cursors(plan: &Plan) -> Vec<Cursor> {
     let mut result = Vec::new();
     let mut phase_start_ns = 0;
     for phase in &plan.phases {
-        let phase_end_ns = phase_start_ns + phase.duration_ms * 1_000_000;
         for (group, rate) in &phase.rates {
             if *rate > 0 {
                 result.push(Cursor {
                     group: group.clone(),
                     phase: phase.name.clone(),
                     phase_start_ns,
-                    phase_end_ns,
                     rate: *rate,
                     next: 0,
                     total: offers(phase.duration_ms, *rate),
                 });
             }
         }
-        phase_start_ns = phase_end_ns;
+        phase_start_ns += phase.duration_ms * 1_000_000;
     }
     result
 }
@@ -864,12 +862,13 @@ fn arrival(plan: &Plan, cursor: &Cursor, origin: Instant) -> Active {
     } else {
         group.sequence.clone()
     };
+    let scheduled = origin + Duration::from_nanos(cursor.offset_ns());
     Active {
         actor: group.actors[cursor.next as usize % group.actors.len()].clone(),
         group: cursor.group.clone(),
         phase: cursor.phase.clone(),
-        scheduled: origin + Duration::from_nanos(cursor.offset_ns()),
-        phase_end: origin + Duration::from_nanos(cursor.phase_end_ns),
+        scheduled,
+        start_by: scheduled + Duration::from_millis(plan.max_start_lag_ms),
         actual_started: Arc::new(Mutex::new(None)),
         steps,
         step: 0,
@@ -968,11 +967,13 @@ fn spawn(
         .clone();
     let client = client.clone();
     let group = active.group.clone();
-    let admission_deadline = (active.step == 0).then_some(active.phase_end);
+    // Dispatch is provisional: a first request whose task is polled after its
+    // start-lag allowance is reported late instead of being sent.
+    let start_by = (active.step == 0).then_some(active.start_by);
     tasks.spawn(async move {
         let started = Instant::now();
-        if admission_deadline.is_some_and(|deadline| started >= deadline) {
-            return TaskResult::PhaseExpired { id };
+        if start_by.is_some_and(|deadline| started > deadline) {
+            return TaskResult::StartLagExpired { id };
         }
         *actual_started.lock().expect("start timestamp lock") = Some(started);
         let outcome = executor(group, client, request).await;
@@ -1150,7 +1151,16 @@ async fn run_with_executor(options: Options, executor: Executor) -> Result<Value
     let mut capture_incomplete = interrupted;
     loop {
         let now = Instant::now();
-        if !stopping && now >= end {
+        let next = cursors
+            .iter()
+            .enumerate()
+            .filter(|(_, cursor)| cursor.next < cursor.total)
+            .min_by_key(|(_, cursor)| cursor.offset_ns())
+            .map(|(index, cursor)| (index, origin + Duration::from_nanos(cursor.offset_ns())));
+        // Every offer is due before the window end. Offers still pending at
+        // that point are dispatched or marked late at once, by their own
+        // start-lag allowance, before the drain begins.
+        if !stopping && now >= end && next.is_none() {
             stopping = true;
             drain_end = Some(now + Duration::from_millis(plan.drain_timeout_ms));
         }
@@ -1167,12 +1177,6 @@ async fn run_with_executor(options: Options, executor: Executor) -> Result<Value
                 break;
             }
         }
-        let next = cursors
-            .iter()
-            .enumerate()
-            .filter(|(_, cursor)| cursor.next < cursor.total)
-            .min_by_key(|(_, cursor)| cursor.offset_ns())
-            .map(|(index, cursor)| (index, origin + Duration::from_nanos(cursor.offset_ns())));
         let wake = if stopping {
             drain_end.expect("drain deadline")
         } else {
@@ -1223,9 +1227,10 @@ async fn run_with_executor(options: Options, executor: Executor) -> Result<Value
                 let cursor = &mut cursors[index];
                 let mut request = arrival(&plan, cursor, origin);
                 let now = Instant::now();
-                let expired = now >= request.phase_end
-                    || now.saturating_duration_since(request.scheduled) > Duration::from_millis(plan.max_start_lag_ms)
-                    || (cursor.next + 1 < cursor.total && origin + Duration::from_nanos(cursor.next_offset_ns()) <= now);
+                // The start-lag allowance is the only lateness limit, including
+                // across phase boundaries and the window end. A due backlog is
+                // caught up within it, so a late timer tick costs no offer.
+                let expired = now > request.start_by;
                 let reason = if expired {
                     Some("scheduler_late")
                 } else if group_active.get(&request.group).copied().unwrap_or(0) >= plan.groups[&request.group].max_in_flight {
@@ -1300,7 +1305,7 @@ async fn run_with_executor(options: Options, executor: Executor) -> Result<Value
         "run_id":run_id,"wall_anchor_unix_ms":wall_anchor,"elapsed_secs":elapsed,"interrupted":interrupted,"setup_failed":setup_failed,
         "measurement":{"load_model":"fixed_arrival","clock":"monotonic_offsets_from_wall_anchor","latency_scope":"full_response_and_assertions_or_failure",
             "sequence_child_schedule":"sequence_offer_including_dependency_wait","retries":false,"redirects":false,"environment_proxies":false,
-            "group_capacity":"reserved_no_borrowing","late_policy":"skip_expired_no_catch_up","max_start_lag_ms":plan.max_start_lag_ms,
+            "group_capacity":"reserved_no_borrowing","late_policy":"catch_up_within_start_lag_allowance","max_start_lag_ms":plan.max_start_lag_ms,
             "error_rate_denominator":"completed","unsent_rate_denominator":"offered","completed_definition":"terminal_attempts_excluding_cancelled",
             "http_response_count_definition":"fully_consumed_response_bodies","max_in_flight":plan.max_in_flight,"timeout_ms":plan.timeout_ms,"drain_timeout_ms":plan.drain_timeout_ms},
         "counts":aggregate.counts.json(),"metrics":aggregate.json(),"series":series,"sequence_counts":sequence_counts.json(),
@@ -1400,8 +1405,8 @@ mod tests {
         plan.requests.insert("third".into(), request);
         plan.groups.get_mut("load").unwrap().requests =
             vec!["read".into(), "second".into(), "third".into()];
-        plan.phases[0].duration_ms = 100_000;
-        plan.phases[0].rates.insert("load".into(), 10_000);
+        plan.phases[0].duration_ms = 500_000;
+        plan.phases[0].rates.insert("load".into(), MAX_RATE);
         plan.evidence = EvidenceOptions {
             max_records: 0,
             max_bytes: 0,
@@ -1755,6 +1760,54 @@ mod tests {
         })
     }
 
+    fn instant_http(
+        _group: String,
+        _client: Client,
+        _request: Arc<PreparedRequest>,
+    ) -> ExecuteFuture {
+        Box::pin(async move {
+            Outcome {
+                passed: true,
+                status: Some(200),
+                reason: "passed",
+                response_complete: true,
+            }
+        })
+    }
+
+    /// Real time, not paused: late timer wake-ups and runtime pauses happen
+    /// here as they do in a run. Only the HTTP call is replaced.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn accepted_rate_ceiling_starts_every_offer_in_real_time() {
+        let mut value = minimal_value();
+        let actors: Vec<_> = (0..128).map(|index| format!("a{index}")).collect();
+        value["actors"] = actors
+            .iter()
+            .map(|name| (name.clone(), json!({})))
+            .collect();
+        value["groups"]["load"] = json!({"actors":actors,"max_in_flight":128,"requests":["read"]});
+        value["max_in_flight"] = json!(128);
+        value["phases"] = json!([{"name":"ceiling","duration_ms":1000,"rates":{"load":MAX_RATE}}]);
+        value["evidence"] = json!({"max_records":0,"max_bytes":0});
+        let options = options(value);
+        let path = options.plan.clone();
+        let report = run_with_executor(options, instant_http).await.unwrap();
+        std::fs::remove_file(path).unwrap();
+        let counts = &report["counts"];
+        assert_eq!(counts["offered"], u64::from(MAX_RATE), "{counts}");
+        assert_eq!(counts["started"], counts["offered"], "{counts}");
+        assert_eq!(counts["unsent"], 0, "{counts}");
+    }
+
+    #[test]
+    fn rates_above_the_proven_ceiling_are_rejected() {
+        let mut plan = plan();
+        plan.phases[0].rates.insert("load".into(), MAX_RATE);
+        validate(&plan).unwrap();
+        plan.phases[0].rates.insert("load".into(), MAX_RATE + 1);
+        assert_eq!(validate(&plan).unwrap_err(), "workload_rate_limit");
+    }
+
     fn minimal_value() -> Value {
         json!({"workload_version":1,"actors":{"a":{}},"requests":{"read":{"method":"GET","path":"/synthetic"}},
             "groups":{"load":{"actors":["a"],"max_in_flight":1,"requests":["read"]}},
@@ -1930,49 +1983,63 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn timer_waking_at_phase_end_cannot_dispatch_its_last_offer() {
-        for with_next_phase in [false, true] {
-            let mut value = minimal_value();
-            value["phases"] = json!([
-                {"name":"idle","duration_ms":10,"rates":{}},
-                {"name":"expiring","duration_ms":10,"rates":{"load":1}}
-            ]);
-            if with_next_phase {
-                value["phases"]
-                    .as_array_mut()
-                    .unwrap()
-                    .push(json!({"name":"next","duration_ms":100,"rates":{"load":1}}));
-            }
-            value["max_start_lag_ms"] = json!(100);
-            let options = options(value);
-            let path = options.plan.clone();
-            // Register the 10 ms offer timer, then wake it exactly at 20 ms.
-            // There is no later offer in that phase, and its lag is allowed.
-            let (report, ()) = tokio::join!(
-                biased;
-                run_with_executor(options, fake_http),
-                tokio::time::advance(Duration::from_millis(20)),
-            );
-            let report = report.unwrap();
-            std::fs::remove_file(path).unwrap();
+    async fn phase_end_does_not_shorten_the_start_lag_allowance() {
+        for (allowance_ms, starts) in [(100, true), (10, true), (9, false)] {
+            for with_next_phase in [false, true] {
+                let mut value = minimal_value();
+                value["actors"] = json!({"a":{},"b":{}});
+                value["max_in_flight"] = json!(2);
+                value["groups"]["other"] =
+                    json!({"actors":["b"],"max_in_flight":1,"requests":["read"]});
+                value["phases"] = json!([
+                    {"name":"idle","duration_ms":10,"rates":{}},
+                    {"name":"expiring","duration_ms":10,"rates":{"load":1}}
+                ]);
+                if with_next_phase {
+                    value["phases"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!({"name":"next","duration_ms":100,"rates":{"other":1}}));
+                }
+                value["max_start_lag_ms"] = json!(allowance_ms);
+                let options = options(value);
+                let path = options.plan.clone();
+                // Register the 10 ms offer timer, then wake it at 20 ms, the
+                // end of its phase. Only its 10 ms start lag can make it late.
+                let (report, ()) = tokio::join!(
+                    biased;
+                    run_with_executor(options, fake_http),
+                    tokio::time::advance(Duration::from_millis(20)),
+                );
+                let report = report.unwrap();
+                std::fs::remove_file(path).unwrap();
 
-            assert_eq!(
-                report["counts"]["offered"],
-                if with_next_phase { 2 } else { 1 }
-            );
-            assert_eq!(report["counts"]["started"], u64::from(with_next_phase));
-            assert_eq!(report["counts"]["completed"], u64::from(with_next_phase));
-            assert_eq!(report["counts"]["unsent"], 1);
-            let records = report["evidence"]["records"].as_array().unwrap();
-            let expired = &records[0];
-            assert_eq!(expired["phase"], "expiring");
-            assert_eq!(expired["scheduled_ms"], 10.0);
-            assert!(expired["started_ms"].is_null());
-            assert_eq!(expired["reason"], "scheduler_late");
-            if with_next_phase {
-                assert_eq!(records[1]["phase"], "next");
-                assert_eq!(records[1]["scheduled_ms"], 20.0);
-                assert_eq!(records[1]["outcome"], "passed");
+                let offered = 1 + u64::from(with_next_phase);
+                let started = u64::from(starts) + u64::from(with_next_phase);
+                assert_eq!(report["counts"]["offered"], offered);
+                assert_eq!(report["counts"]["started"], started);
+                assert_eq!(report["counts"]["completed"], started);
+                assert_eq!(report["counts"]["unsent"], offered - started);
+                let records = report["evidence"]["records"].as_array().unwrap();
+                let record = |phase: &str| {
+                    records
+                        .iter()
+                        .find(|record| record["phase"] == phase)
+                        .unwrap()
+                };
+                let late = record("expiring");
+                assert_eq!(late["scheduled_ms"], 10.0);
+                if starts {
+                    assert_eq!(late["started_ms"], 20.0);
+                    assert_eq!(late["outcome"], "passed");
+                } else {
+                    assert!(late["started_ms"].is_null());
+                    assert_eq!(late["reason"], "scheduler_late");
+                }
+                if with_next_phase {
+                    assert_eq!(record("next")["scheduled_ms"], 20.0);
+                    assert_eq!(record("next")["outcome"], "passed");
+                }
             }
         }
     }
@@ -2068,7 +2135,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn first_worker_poll_at_phase_end_leaves_the_sequence_unsent() {
+    async fn first_worker_poll_after_the_lag_allowance_leaves_the_sequence_unsent() {
         let mut value = minimal_value();
         value["groups"]["load"] = json!({"actors":["a"], "max_in_flight":1,
             "sequence":[{"request":"read"},{"request":"read"}]});
@@ -2098,8 +2165,9 @@ mod tests {
             &mut tasks,
             |_, _, _| panic!("expired arrival invoked the HTTP executor"),
         );
-        // The current-thread runtime cannot poll the spawned task until we yield.
-        tokio::time::advance(Duration::from_millis(10)).await;
+        // The current-thread runtime cannot poll the spawned task until we
+        // yield. The first poll comes 1 ms after the 20 ms default allowance.
+        tokio::time::advance(Duration::from_millis(21)).await;
         let result = tasks.join_next().await.unwrap().unwrap();
         let mut active = BTreeMap::from([(1, request)]);
         let mut sequences = Counts {

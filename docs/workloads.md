@@ -128,7 +128,7 @@ or `.`. IDs remain visible in reports, so use non-sensitive names.
 | `setup` | Optional ordered `{"actor":"alice","request":"health"}` entries, executed once before the measured clock starts |
 | `max_in_flight` | Global bound, default `16`; group reservations must fit inside it |
 | `timeout_ms`, `drain_timeout_ms` | Full-response request timeout and final drain bound; each defaults to `5000` |
-| `max_start_lag_ms` | Maximum allowed start lateness, default `20`; expired arrivals are skipped |
+| `max_start_lag_ms` | Maximum allowed start lateness, default `20`; the only lateness limit, and later arrivals are skipped |
 | `thresholds` | Optional maximum-based checks with request/group/phase scope |
 | `evidence` | Optional `max_records` and `max_bytes`; defaults `10000` and `2097152` |
 
@@ -359,11 +359,15 @@ does not reduce the offered count. Each actor has one active request/sequence
 and belongs to one group; group capacity is reserved and cannot be borrowed.
 This permits a canary group to retain capacity while another group is busy.
 
-There is no waiting queue, catch-up burst, redirect, automatic retry, or
-environment proxy. An arrival older than `max_start_lag_ms`, or already
-superseded by its next scheduled arrival, becomes `unsent: scheduler_late`.
-The same reason applies if its phase ends before the first request starts,
-even when the configured start-lag allowance extends past that deadline.
+There is no waiting queue, redirect, automatic retry, or environment proxy.
+`max_start_lag_ms` is the only lateness limit. An arrival whose first request
+cannot start within that allowance becomes `unsent: scheduler_late`. Arrivals
+that are due but still within it start at once, even after their phase or the
+arrival window has ended, so a late timer wake-up costs start lag rather than
+requests. The cost is a catch-up burst of at most rate × allowance after a
+client pause, and `start_lag` reports it. Size `max_in_flight` and the group's
+actors for that burst at high rates. Timers fire on millisecond ticks, so start
+lag of 1–2 ms is normal and allowances of a few milliseconds will skip arrivals.
 Capacity and actor conflicts become `unsent: capacity` or `actor_busy`. The
 schedule never slides to accommodate slow responses. A sequence child's
 scheduled timestamp is the original sequence offer, so its start lag and
@@ -379,9 +383,14 @@ Plans are capped at 1 MiB, 128 actors/requests, 32 groups, 16 phases, 64 setup
 steps, 64 children per sequence, 512 prepared actor/request pairs, 512 metric
 series, and 1,000,000 offered child requests. Global capacity is at most 256;
 group capacity cannot exceed its actor count. A phase is at most one hour,
-total duration at most 24 hours, and rates at most 10000 arrivals/second/group.
+total duration at most 24 hours, and rates at most 2000 arrivals/second/group.
+That ceiling is the highest rate the test suite proves in real time: a debug
+build starts every offer at 2000/s within the default allowance. Short release
+runs on one machine also started every offer at 10,000/s against a loopback
+server, but the suite cannot show that on shared CI runners, so plans cannot
+ask for it.
 Timeout/drain limits are 1–300000 ms; start-lag allowance is at most 60000 ms.
-These accepted bounds are not verified service or generator capacity claims.
+The other accepted bounds are not verified service or generator capacity claims.
 Responses are capped at 1 MiB; oversized responses fail and close without
 unbounded draining. Other responses drain through completion or timeout.
 
