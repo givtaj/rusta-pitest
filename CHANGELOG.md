@@ -35,6 +35,26 @@
 - Report schema versions stay at 2 for workload reports and 1 for capacity
   reports: the changes above add a count, change the `late_policy` value, or
   change which unsent reason a refusal gets, and are listed here.
+- Separate generator limits from target failures. A workload run that lost
+  offers only to `scheduler_late` now reports `verdict: inconclusive` and
+  exits `3` instead of `1`, including catch-up refusals counted as
+  `scheduler_late`. Its `passed` field stays `false`. Any target
+  failure still reports `fail` and exits `1`. Scripts that test for exit
+  code `1` exactly should also handle `3`.
+- A capacity trial that lost offers only to `scheduler_late`, with no
+  cancelled requests and every completed request passing, reports
+  `verdict: inconclusive` and no longer stops the search. Those levels are
+  listed in `generator_limited_levels`, and `first_failure` only records
+  target failures. A capacity run exits `3` when generator losses left a
+  sequence without a repeatedly passing level, and no sequence was
+  interrupted, failed a confirmation, or failed a search trial before any
+  level passed.
+  `limit_is_lower_bound` marks a passing sequence whose reported level sits
+  below a generator-limited level.
+- Workload reports and capacity trials add `generator.limited` and
+  `generator.scheduler_late_unsent`. Workload and capacity reports add a
+  top-level `verdict`, which is `preview` when nothing was sent. See
+  [Generator limits](docs/workloads.md#generator-limits-and-inconclusive-runs).
 
 ## 0.1.0-alpha.11 — First Signal
 

@@ -1065,6 +1065,42 @@ fn spawn(
     });
 }
 
+/// The unsent reason for offers the load generator could not start on time.
+/// It describes the client, never the target.
+pub(crate) const GENERATOR_LATE: &str = "scheduler_late";
+
+/// Copies the series as if offers lost to [`GENERATOR_LATE`] were never planned.
+fn without_generator_losses(series: &BTreeMap<SeriesKey, Metrics>) -> BTreeMap<SeriesKey, Metrics> {
+    series
+        .iter()
+        .map(|(key, metrics)| {
+            let mut sent = Metrics::new();
+            sent.merge(metrics);
+            if let Some(late) = sent.counts.reasons.remove(GENERATOR_LATE) {
+                sent.counts.unsent -= late;
+                sent.counts.offered -= late;
+            }
+            (key.clone(), sent)
+        })
+        .collect()
+}
+
+/// `pass`, `fail`, or `inconclusive` when only generator losses kept the run
+/// from passing. Target evidence of failure always wins over generator losses.
+fn run_verdict(
+    passed: bool,
+    generator_late: u64,
+    target_passed: impl FnOnce() -> bool,
+) -> &'static str {
+    if passed {
+        "pass"
+    } else if generator_late > 0 && target_passed() {
+        "inconclusive"
+    } else {
+        "fail"
+    }
+}
+
 fn scoped_metrics(series: &BTreeMap<SeriesKey, Metrics>, threshold: &Threshold) -> Metrics {
     let mut aggregate = Metrics::new();
     for (key, metrics) in series {
@@ -1097,8 +1133,9 @@ fn failures_have_allowances(
     })
 }
 
-fn evaluate(threshold: &Threshold, metrics: &Metrics) -> Value {
-    let (actual, samples) = match threshold.metric.as_str() {
+/// A threshold's observed value and the number of samples behind it.
+fn measure(threshold: &Threshold, metrics: &Metrics) -> (f64, u64) {
+    match threshold.metric.as_str() {
         "p95_ms" => (
             metrics.latency.value_at_quantile(0.95) as f64 / 1000.0,
             metrics.latency.len(),
@@ -1124,7 +1161,29 @@ fn evaluate(threshold: &Threshold, metrics: &Metrics) -> Value {
             metrics.counts.offered,
         ),
         _ => unreachable!("validated metric"),
-    };
+    }
+}
+
+/// Whether the target met a threshold on the offers that were actually sent.
+/// A breach seen on sent offers is target evidence, however few samples it
+/// rests on. Too few samples counts as missing evidence only when the offers
+/// the generator lost in the threshold's scope could have supplied them.
+fn target_meets(
+    threshold: &Threshold,
+    series: &BTreeMap<SeriesKey, Metrics>,
+    sent: &BTreeMap<SeriesKey, Metrics>,
+) -> bool {
+    let (actual, samples) = measure(threshold, &scoped_metrics(sent, threshold));
+    let lost: u64 = series
+        .iter()
+        .filter(|(key, _)| threshold_matches(threshold, key))
+        .filter_map(|(_, metrics)| metrics.counts.reasons.get(GENERATOR_LATE))
+        .sum();
+    (samples == 0 || actual <= threshold.maximum) && samples + lost >= threshold.min_samples
+}
+
+fn evaluate(threshold: &Threshold, metrics: &Metrics) -> Value {
+    let (actual, samples) = measure(threshold, metrics);
     let enough = samples >= threshold.min_samples;
     json!({"metric":threshold.metric,"maximum":threshold.maximum,"min_samples":threshold.min_samples,
         "scope":{"request":threshold.request,"group":threshold.group,"phase":threshold.phase},
@@ -1164,7 +1223,7 @@ async fn run_with_executor(options: Options, executor: Executor) -> Result<Value
         let missing: Vec<_> = required.difference(&selected).cloned().collect();
         return Ok(checks.attach(
             json!({"schema_version":2,"kind":"workload","workload_version":1,"mode":"preview","runner":runner_metadata(),
-            "executed":false,"passed":null,"ready":options.base_url.is_some()&&(!writes||options.allow_writes)&&missing.is_empty(),
+            "executed":false,"passed":null,"verdict":"preview","ready":options.base_url.is_some()&&(!writes||options.allow_writes)&&missing.is_empty(),
             "required_operations":required,"missing_operations":missing,"requires_write_opt_in":writes,"runtime_secrets_loaded":false,
             "planned_requests":planned_requests(&plan),"groups":plan.groups.iter().map(|(id,group)|json!({"id":id,
                 "arrival_unit":if group.sequence.is_empty(){"request"}else{"sequence"},"reserved_capacity":group.max_in_flight})).collect::<Vec<_>>(),
@@ -1244,6 +1303,27 @@ async fn run_with_executor(options: Options, executor: Executor) -> Result<Value
         && aggregate.counts.cancelled == 0
         && failures_allowed
         && thresholds_passed;
+    let generator_late = aggregate
+        .counts
+        .reasons
+        .get(GENERATOR_LATE)
+        .copied()
+        .unwrap_or(0);
+    // A run that only failed because the generator missed its own schedule says
+    // nothing about the target. Judge the target on the offers that were sent.
+    let target_passed = || {
+        let sent = without_generator_losses(&recorder.metrics);
+        !setup_failed
+            && !interrupted
+            && !capture_incomplete
+            && aggregate.counts.cancelled == 0
+            && failures_have_allowances(&sent, &plan.thresholds)
+            && plan
+                .thresholds
+                .iter()
+                .all(|threshold| target_meets(threshold, &recorder.metrics, &sent))
+    };
+    let verdict = run_verdict(passed, generator_late, target_passed);
     let series:Vec<_>=recorder.metrics.iter().map(|((request,group,phase),metrics)|json!({"request":request,"group":group,"phase":phase,"metrics":metrics.json()})).collect();
     let arrival_window_secs = plan
         .phases
@@ -1252,7 +1332,8 @@ async fn run_with_executor(options: Options, executor: Executor) -> Result<Value
         .sum::<u64>() as f64
         / 1000.0;
     Ok(recorder.checks.attach(
-        json!({"schema_version":2,"kind":"workload","workload_version":1,"mode":"execute","executed":true,"passed":passed,"runner":runner_metadata(),
+        json!({"schema_version":2,"kind":"workload","workload_version":1,"mode":"execute","executed":true,"passed":passed,"verdict":verdict,
+        "generator":{"limited":generator_late>0,"scheduler_late_unsent":generator_late},"runner":runner_metadata(),
         "run_id":run_id,"wall_anchor_unix_ms":wall_anchor,"elapsed_secs":elapsed,"interrupted":interrupted,"setup_failed":setup_failed,
         "measurement":{"load_model":"fixed_arrival","clock":"monotonic_offsets_from_wall_anchor","latency_scope":"full_response_and_assertions_or_failure",
             "sequence_child_schedule":"sequence_offer_including_dependency_wait","retries":false,"redirects":false,"environment_proxies":false,
@@ -2328,6 +2409,8 @@ mod tests {
             let report = run_with_pause(&value, settle, pause).await;
             let counts = &report["counts"];
             let reason = |name: &str| counts["reasons"][name].as_u64().unwrap_or(0);
+            // The slots stay full on time too, so the target is judged.
+            assert_eq!(report["verdict"], "fail", "case {case}");
             assert_eq!(
                 (counts["offered"].as_u64(), counts["started"].as_u64()),
                 (Some(300), Some(4)),
@@ -2386,6 +2469,39 @@ mod tests {
             (12, 44, 0),
             "{counts}"
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_generator_leaves_the_run_inconclusive_not_failed() {
+        // Two slots and a target that answers in 1 ms, one offer every 20 ms.
+        // A 150 ms pause after the first offer makes offers 1-7 overdue:
+        // offers 1 and 2 take the free slots, and 3-7 are refused only
+        // because the catch-up burst took them. Every later offer finds a
+        // free slot, so the target never refused or failed anything.
+        let mut value = minimal_value();
+        value["actors"] = json!({"c0":{},"c1":{}});
+        value["groups"] =
+            json!({"canary":{"actors":["c0","c1"],"max_in_flight":2,"requests":["read"]}});
+        value["max_in_flight"] = json!(2);
+        value["max_start_lag_ms"] = json!(200);
+        value["phases"] = json!([{"name":"stall","duration_ms":300,"rates":{"canary":50}}]);
+        let report = run_with_pause(&value, Duration::ZERO, Duration::from_millis(150)).await;
+        let counts = &report["counts"];
+        assert_eq!(
+            (
+                counts["offered"].as_u64(),
+                counts["started"].as_u64(),
+                counts["failed"].as_u64()
+            ),
+            (Some(15), Some(10), Some(0)),
+            "{counts}"
+        );
+        assert_eq!(counts["reasons"]["scheduler_late"], 5, "{counts}");
+        assert_eq!(counts["reasons"].get("capacity"), None, "{counts}");
+        assert_eq!(counts["reasons"].get("actor_busy"), None, "{counts}");
+        assert_eq!(report["passed"], false);
+        assert_eq!(report["verdict"], "inconclusive");
+        assert_eq!(report["generator"]["scheduler_late_unsent"], 5);
     }
 
     #[tokio::test(start_paused = true)]
@@ -2662,6 +2778,12 @@ mod tests {
                 assert_eq!(report["counts"]["started"], started);
                 assert_eq!(report["counts"]["completed"], started);
                 assert_eq!(report["counts"]["unsent"], offered - started);
+                // Nothing the target answered failed: a run that lost its
+                // offer to the generator is inconclusive, not failed.
+                assert_eq!(
+                    report["verdict"],
+                    if starts { "pass" } else { "inconclusive" }
+                );
                 let records = report["evidence"]["records"].as_array().unwrap();
                 let record = |phase: &str| {
                     records
@@ -2684,6 +2806,181 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn generator_losses_are_inconclusive_unless_the_target_also_failed() {
+        for (executor, verdict) in [
+            (fake_http as Executor, "inconclusive"),
+            (failing_http as Executor, "fail"),
+        ] {
+            let report = run_with_late_start(minimal_value(), executor).await;
+            let late = report["counts"]["reasons"]["scheduler_late"]
+                .as_u64()
+                .unwrap();
+            assert!(late >= 3);
+            assert_eq!(report["passed"], false);
+            assert_eq!(report["verdict"], verdict);
+            assert_eq!(report["generator"]["limited"], true);
+            assert_eq!(report["generator"]["scheduler_late_unsent"], late);
+        }
+    }
+
+    /// Runs a plan whose first offers are late: the paused clock jumps 350 ms
+    /// before the dispatcher wakes for them.
+    async fn run_with_late_start(value: Value, executor: Executor) -> Value {
+        let options = options(value);
+        let path = options.plan.clone();
+        let handle = tokio::spawn(run_with_executor(options, executor));
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_millis(350)).await;
+        let report = handle.await.unwrap().unwrap();
+        std::fs::remove_file(path).unwrap();
+        report
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn thresholds_judge_the_target_only_on_sent_offers() {
+        let cases = [
+            // A breach on sent offers fails, however few samples it rests on.
+            (
+                failing_http as Executor,
+                "load",
+                json!({"metric":"error_rate","maximum":0.01,"min_samples":1000}),
+                "fail",
+            ),
+            // Late offers alone pushed unsent_rate over its maximum.
+            (
+                fake_http as Executor,
+                "load",
+                json!({"metric":"unsent_rate","maximum":0.1,"min_samples":10}),
+                "inconclusive",
+            ),
+            // A slow target refuses sent offers for capacity: that is a breach.
+            (
+                fake_http as Executor,
+                "bulk",
+                json!({"metric":"unsent_rate","maximum":0.1,"min_samples":10}),
+                "fail",
+            ),
+            // The late offers could have supplied the missing samples.
+            (
+                fake_http as Executor,
+                "load",
+                json!({"metric":"p95_ms","maximum":1000.0,"min_samples":10}),
+                "inconclusive",
+            ),
+            // Ten planned offers can never supply eleven samples.
+            (
+                fake_http as Executor,
+                "load",
+                json!({"metric":"p95_ms","maximum":1000.0,"min_samples":11}),
+                "fail",
+            ),
+        ];
+        for (executor, group, threshold, verdict) in cases {
+            let mut value = minimal_value();
+            if group == "bulk" {
+                // fake_http answers the bulk group in 250 ms, so its one slot is busy.
+                value["groups"] =
+                    json!({"bulk":{"actors":["a"],"max_in_flight":1,"requests":["read"]}});
+                value["phases"][0]["rates"] = json!({"bulk":10});
+            }
+            value["thresholds"] = json!([threshold]);
+            let report = run_with_late_start(value, executor).await;
+            let reasons = &report["counts"]["reasons"];
+            assert_eq!(reasons["scheduler_late"], 3, "{reasons}");
+            if group == "bulk" {
+                assert_eq!(reasons["capacity"], 4, "{reasons}");
+            }
+            assert_eq!(report["passed"], false);
+            assert_eq!(
+                report["verdict"], verdict,
+                "{threshold} {}",
+                report["thresholds"]
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_late_sequence_loses_every_child_to_the_generator() {
+        let mut value = minimal_value();
+        value["groups"]["load"] = json!({"actors":["a"],"max_in_flight":1,
+            "sequence":[{"request":"read"},{"request":"read"}]});
+        let report = run_with_late_start(value, fake_http).await;
+        let late_sequences = report["sequence_counts"]["unsent"].as_u64().unwrap();
+        assert!(late_sequences >= 3);
+        assert_eq!(
+            report["generator"]["scheduler_late_unsent"],
+            2 * late_sequences
+        );
+        assert_eq!(report["counts"]["failed"], 0);
+        assert_eq!(report["passed"], false);
+        assert_eq!(report["verdict"], "inconclusive");
+    }
+
+    #[test]
+    fn run_verdict_only_judges_the_target_when_the_generator_lost_offers() {
+        let unreachable = || -> bool { panic!("target is judged only after generator losses") };
+        assert_eq!(run_verdict(true, 5, unreachable), "pass");
+        assert_eq!(run_verdict(false, 0, unreachable), "fail");
+        assert_eq!(run_verdict(false, 5, || true), "inconclusive");
+        assert_eq!(run_verdict(false, 5, || false), "fail");
+    }
+
+    #[test]
+    fn generator_losses_are_removed_from_offered_and_unsent() {
+        let mut series = BTreeMap::new();
+        let mut metrics = Metrics::new();
+        metrics.counts.offered = 10;
+        metrics.counts.started = 6;
+        metrics.counts.unsent = 4;
+        metrics.counts.reasons.insert("scheduler_late".into(), 3);
+        metrics.counts.reasons.insert("capacity".into(), 1);
+        series.insert(("read".into(), "load".into(), "normal".into()), metrics);
+        let sent = without_generator_losses(&series);
+        let counts = &sent.values().next().unwrap().counts;
+        assert_eq!((counts.offered, counts.started, counts.unsent), (7, 6, 1));
+        assert_eq!(counts.reasons.get("scheduler_late"), None);
+        assert_eq!(counts.reasons["capacity"], 1);
+        // The original series still reports every loss.
+        assert_eq!(series.values().next().unwrap().counts.unsent, 4);
+    }
+
+    #[test]
+    fn only_late_offers_in_a_thresholds_scope_excuse_its_sample_shortfall() {
+        let mut series = BTreeMap::new();
+        // Phase a lost three of ten offers; phase b only ever planned seven.
+        for (phase, offered, late) in [("a", 10, 3), ("b", 7, 0)] {
+            let mut metrics = Metrics::new();
+            metrics.counts.offered = offered;
+            metrics.counts.started = 7;
+            metrics.counts.completed = 7;
+            metrics.counts.passed = 7;
+            metrics.counts.unsent = late;
+            if late > 0 {
+                metrics.counts.reasons.insert("scheduler_late".into(), late);
+            }
+            for _ in 0..7 {
+                metrics.latency.record(1_000).unwrap();
+            }
+            series.insert(("read".into(), "load".into(), phase.into()), metrics);
+        }
+        let sent = without_generator_losses(&series);
+        let threshold = |phase: &str, maximum: f64| Threshold {
+            metric: "p95_ms".into(),
+            maximum,
+            min_samples: 10,
+            request: None,
+            group: None,
+            phase: Some(phase.into()),
+        };
+        // Phase a's late offers could have supplied its missing samples.
+        assert!(target_meets(&threshold("a", 1000.0), &series, &sent));
+        // Late offers in phase a do not excuse phase b's shortfall.
+        assert!(!target_meets(&threshold("b", 1000.0), &series, &sent));
+        // A breach on sent offers fails however the shortfall arose.
+        assert!(!target_meets(&threshold("a", 0.5), &series, &sent));
     }
 
     #[tokio::test(start_paused = true)]
