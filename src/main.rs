@@ -281,6 +281,7 @@ async fn run_workload(
         execute: options.execute,
         base_url: options.base_url,
         operations: options.operations,
+        report_checks: options.report_checks,
         allow_writes: options.allow_writes,
     })
     .await
