@@ -2200,6 +2200,42 @@ mod tests {
         assert_eq!(series.values().next().unwrap().counts.unsent, 4);
     }
 
+    #[test]
+    fn only_late_offers_in_a_thresholds_scope_excuse_its_sample_shortfall() {
+        let mut series = BTreeMap::new();
+        // Phase a lost three of ten offers; phase b only ever planned seven.
+        for (phase, offered, late) in [("a", 10, 3), ("b", 7, 0)] {
+            let mut metrics = Metrics::new();
+            metrics.counts.offered = offered;
+            metrics.counts.started = 7;
+            metrics.counts.completed = 7;
+            metrics.counts.passed = 7;
+            metrics.counts.unsent = late;
+            if late > 0 {
+                metrics.counts.reasons.insert("scheduler_late".into(), late);
+            }
+            for _ in 0..7 {
+                metrics.latency.record(1_000).unwrap();
+            }
+            series.insert(("read".into(), "load".into(), phase.into()), metrics);
+        }
+        let sent = without_generator_losses(&series);
+        let threshold = |phase: &str, maximum: f64| Threshold {
+            metric: "p95_ms".into(),
+            maximum,
+            min_samples: 10,
+            request: None,
+            group: None,
+            phase: Some(phase.into()),
+        };
+        // Phase a's late offers could have supplied its missing samples.
+        assert!(target_meets(&threshold("a", 1000.0), &series, &sent));
+        // Late offers in phase a do not excuse phase b's shortfall.
+        assert!(!target_meets(&threshold("b", 1000.0), &series, &sent));
+        // A breach on sent offers fails however the shortfall arose.
+        assert!(!target_meets(&threshold("a", 0.5), &series, &sent));
+    }
+
     #[tokio::test(start_paused = true)]
     async fn expired_slots_are_unsent_without_a_catch_up_burst() {
         let options = options(minimal_value());

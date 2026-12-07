@@ -638,9 +638,10 @@ never set it; they appear in `generator_limited_levels` instead. If the
 trial at `first_failure` also lost offers to `scheduler_late` (its
 `generator.limited` is true), the target failed while receiving less than
 that level's planned rate. `highest_repeatedly_passing_level` requires both
-confirmations to pass. It is null when no search level passed (the first
-level failed, or every level was inconclusive), when a confirmation failed
-or was inconclusive, or when the run was interrupted. The sequence `verdict`
+confirmations to pass. It is null when no search level passed (every
+searched level failed or was inconclusive), when a confirmation failed or
+was inconclusive, or when that sequence was cut short or skipped by an
+interruption. The sequence `verdict`
 tells a target failure (`fail`) from a generator limit (`inconclusive`).
 Ordered trials report the ceiling and level, attempt type, the measured
 peak number of client requests in flight, status counts, counts with no

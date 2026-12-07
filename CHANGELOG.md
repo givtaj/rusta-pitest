@@ -11,7 +11,9 @@
   `verdict: inconclusive` and no longer stops the search. Those levels are
   listed in `generator_limited_levels`, and `first_failure` only records
   target failures. A capacity run exits `3` when generator losses left a
-  sequence without a repeatedly passing level and nothing failed.
+  sequence without a repeatedly passing level, and no sequence was
+  interrupted, failed a confirmation, or failed a search trial before any
+  level passed.
   `limit_is_lower_bound` marks a passing sequence whose reported level sits
   below a generator-limited level.
 - Workload reports and capacity trials add `generator.limited` and
