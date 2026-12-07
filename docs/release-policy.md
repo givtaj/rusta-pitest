@@ -130,11 +130,11 @@ other external service.
   musl/Alpine, and other Linux architectures are unverified.
 - macOS arm64 built and tested on the selected GitHub runner. Intel macOS and
   Windows are unverified. The macOS executable is unsigned and not notarized.
-- Direct benchmarks use HTTP/HTTPS over HTTP/1.1 with closed-loop concurrency
-  and connection reuse. Custom headers and session cookies are not supported by
-  those commands. OpenAPI suites support documented scalar headers, bearer,
-  header API-key and cookie authentication, with explicitly selected GET/HEAD
-  execution.
+- Direct benchmarks use HTTP/HTTPS over HTTP/1.1 with closed-loop concurrency,
+  or fixed-rate open-loop arrivals with `--rate`, and connection reuse. Custom
+  headers and session cookies are not supported by those commands. OpenAPI
+  suites support documented scalar headers, bearer, header API-key and cookie
+  authentication, with explicitly selected GET/HEAD execution.
   Neither mode enables proxies, automatic retries, redirects, warmup, or
   distributed load generation.
 - Authored workloads support static per-actor cookie/custom-header bindings,

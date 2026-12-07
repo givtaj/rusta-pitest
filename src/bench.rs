@@ -2,6 +2,10 @@ use std::{
     collections::BTreeMap,
     error::Error,
     io::{self, Write},
+    sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+    },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -35,21 +39,89 @@ fn unix_ms() -> u64 {
         .unwrap_or(0)
 }
 
+#[derive(Clone)]
 enum Limit {
-    Requests(u32),
+    /// One budget shared by every worker, so a worker on a slow connection
+    /// never leaves the others idle while it works through a fixed quota.
+    Requests(Arc<AtomicU32>),
     Deadline(Instant),
 }
 
 impl Limit {
-    fn next_request(&mut self) -> bool {
+    fn next_request(&self) -> bool {
         match self {
-            Self::Requests(0) => false,
-            Self::Requests(remaining) => {
-                *remaining -= 1;
-                true
-            }
+            Self::Requests(remaining) => remaining
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                    count.checked_sub(1)
+                })
+                .is_ok(),
             Self::Deadline(deadline) => Instant::now() < *deadline,
         }
+    }
+}
+
+/// Latency samples with the exact maximum kept beside the histogram.
+struct Latency {
+    histogram: Histogram<u64>,
+    max_us: u64,
+}
+
+impl Latency {
+    fn new() -> Result<Self, BenchError> {
+        Ok(Self {
+            histogram: Histogram::new(3)?,
+            max_us: 0,
+        })
+    }
+
+    fn record(&mut self, elapsed_us: u64) -> Result<(), BenchError> {
+        self.histogram.record(elapsed_us)?;
+        self.max_us = self.max_us.max(elapsed_us);
+        Ok(())
+    }
+
+    fn merge(&mut self, other: &Self) -> Result<(), BenchError> {
+        self.histogram.add(&other.histogram)?;
+        self.max_us = self.max_us.max(other.max_us);
+        Ok(())
+    }
+
+    /// Histogram buckets round up; never report a percentile above the exact maximum.
+    fn quantile(&self, quantile: f64) -> u64 {
+        self.histogram.value_at_quantile(quantile).min(self.max_us)
+    }
+
+    fn len(&self) -> u64 {
+        self.histogram.len()
+    }
+
+    fn to_json(&self) -> serde_json::Value {
+        if self.histogram.is_empty() {
+            return serde_json::json!({
+                "samples": 0, "p50_us": null, "p95_us": null, "p99_us": null, "max_us": null,
+            });
+        }
+        serde_json::json!({
+            "samples": self.histogram.len(),
+            "p50_us": self.quantile(0.50),
+            "p95_us": self.quantile(0.95),
+            "p99_us": self.quantile(0.99),
+            "max_us": self.max_us,
+        })
+    }
+
+    fn line(&self) -> String {
+        if self.histogram.is_empty() {
+            return "  none".to_owned();
+        }
+        let ms = |us: u64| us as f64 / 1000.0;
+        format!(
+            "  p50: {:.3} ms | p95: {:.3} ms | p99: {:.3} ms | max: {:.3} ms",
+            ms(self.quantile(0.50)),
+            ms(self.quantile(0.95)),
+            ms(self.quantile(0.99)),
+            ms(self.max_us),
+        )
     }
 }
 
@@ -59,7 +131,8 @@ struct Stats {
     timeouts: u64,
     transport_errors: u64,
     statuses: BTreeMap<u16, u64>,
-    latency_us: Histogram<u64>,
+    latency_us: Latency,
+    success_latency_us: Latency,
     contract: ContractStats,
 }
 
@@ -71,7 +144,8 @@ impl Stats {
             timeouts: 0,
             transport_errors: 0,
             statuses: BTreeMap::new(),
-            latency_us: Histogram::new(3)?,
+            latency_us: Latency::new()?,
+            success_latency_us: Latency::new()?,
             contract: ContractStats::default(),
         })
     }
@@ -84,7 +158,8 @@ impl Stats {
         for (status, count) in other.statuses {
             *self.statuses.entry(status).or_default() += count;
         }
-        self.latency_us.add(&other.latency_us)?;
+        self.latency_us.merge(&other.latency_us)?;
+        self.success_latency_us.merge(&other.success_latency_us)?;
         self.contract.merge(other.contract);
         Ok(())
     }
@@ -108,10 +183,11 @@ pub async fn run_with_contract(
     let duration = options
         .duration_secs
         .map(|seconds| Duration::from_secs(u64::from(seconds)));
+    let requested_concurrency = options.concurrency.unwrap_or(1);
     let concurrency = if duration.is_some() {
-        u32::from(options.concurrency)
+        u32::from(requested_concurrency)
     } else {
-        u32::from(options.concurrency).min(options.requests)
+        u32::from(requested_concurrency).min(options.requests)
     };
     // Reports omit credentials, query tokens, fragments, and request bodies.
     let request_metadata = serde_json::json!({
@@ -124,7 +200,7 @@ pub async fn run_with_contract(
         "mode": if duration.is_some() { "duration" } else { "requests" },
         "requests": duration.is_none().then_some(options.requests),
         "duration_secs": options.duration_secs,
-        "requested_concurrency": options.concurrency,
+        "requested_concurrency": requested_concurrency,
         "effective_concurrency": concurrency,
         "timeout_ms": options.timeout_ms,
         "expect_status": options.expect_status,
@@ -157,24 +233,22 @@ pub async fn run_with_contract(
         })
         .transpose()?;
 
-    for worker in 0..concurrency {
+    let limit = if let Some(deadline) = deadline {
+        // All workers use the same deadline and keep one request in flight.
+        Limit::Deadline(deadline)
+    } else {
+        // Workers draw from one shared budget until it is spent.
+        Limit::Requests(Arc::new(AtomicU32::new(options.requests)))
+    };
+    for _ in 0..concurrency {
         let client = client.clone();
         let request = request
             .try_clone()
             .ok_or("the request body cannot be replayed")?;
-        let limit = if let Some(deadline) = deadline {
-            // All workers use the same deadline and keep one request in flight.
-            Limit::Deadline(deadline)
-        } else {
-            // Split the request count exactly, including any remainder.
-            Limit::Requests(
-                options.requests / concurrency + u32::from(worker < options.requests % concurrency),
-            )
-        };
         workers.spawn(run_worker(
             client,
             request,
-            limit,
+            limit.clone(),
             options.expect_status,
             contract,
         ));
@@ -200,7 +274,7 @@ pub async fn run_with_contract(
 async fn run_worker(
     client: Client,
     request: Request,
-    mut limit: Limit,
+    limit: Limit,
     expected_status: Option<u16>,
     contract: Option<SimulationContract>,
 ) -> Result<Stats, BenchError> {
@@ -229,6 +303,7 @@ async fn run_worker(
                 );
                 if accepted {
                     stats.succeeded += 1;
+                    stats.success_latency_us.record(elapsed_us)?;
                 } else {
                     stats.unexpected_status += 1;
                 }
@@ -279,12 +354,8 @@ impl Report {
                 "elapsed_secs": seconds,
                 "complete_responses_per_sec": responses as f64 / seconds,
                 "successful_responses_per_sec": stats.succeeded as f64 / seconds,
-                "latency": {
-                    "samples": stats.latency_us.len(),
-                    "p50_us": stats.latency_us.value_at_quantile(0.50),
-                    "p95_us": stats.latency_us.value_at_quantile(0.95),
-                    "p99_us": stats.latency_us.value_at_quantile(0.99),
-                },
+                "latency": stats.latency_us.to_json(),
+                "success_latency": stats.success_latency_us.to_json(),
             },
         });
         if self.contract_enabled {
@@ -375,17 +446,21 @@ impl Report {
         )?;
         writeln!(out, "Latency samples: {samples}")?;
         writeln!(out, "Latency: all attempts, through full body or failure")?;
-        writeln!(
-            out,
-            "  p50: {:.3} ms | p95: {:.3} ms | p99: {:.3} ms",
-            stats.latency_us.value_at_quantile(0.50) as f64 / 1000.0,
-            stats.latency_us.value_at_quantile(0.95) as f64 / 1000.0,
-            stats.latency_us.value_at_quantile(0.99) as f64 / 1000.0,
-        )?;
+        writeln!(out, "{}", stats.latency_us.line())?;
+        writeln!(out, "Success latency: accepted responses only")?;
+        writeln!(out, "{}", stats.success_latency_us.line())?;
         if samples < 100 {
             writeln!(
                 out,
                 "Note: fewer than 100 samples; tail percentiles are not stable."
+            )?;
+        }
+        if samples > 1 {
+            writeln!(
+                out,
+                "Note: closed-loop percentiles hide server stalls (coordinated omission); \
+                 check max. For latency work, rerun with get, post or target and \
+                 --rate PER_SEC --duration-secs N."
             )?;
         }
         Ok(())

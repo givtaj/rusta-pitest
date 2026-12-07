@@ -16,7 +16,8 @@ pub async fn run(expect_status: u16) -> Result<bench::Report, bench::BenchError>
         url,
         run: cli::RunOptions {
             requests: 1,
-            concurrency: 1,
+            concurrency: Some(1),
+            rate: None,
             duration_secs: None,
             timeout_ms: 5000,
             expect_status: Some(expect_status),

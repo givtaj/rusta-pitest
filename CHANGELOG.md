@@ -55,6 +55,21 @@
   `generator.scheduler_late_unsent`. Workload and capacity reports add a
   top-level `verdict`, which is `preview` when nothing was sent. See
   [Generator limits](docs/workloads.md#generator-limits-and-inconclusive-runs).
+- `get`, `post`, and `target` accept `--rate PER_SEC` (1 to 2,000) with
+  `--duration-secs` to start requests on a fixed schedule through the open-loop
+  workload engine. Use it for latency work: closed-loop percentiles hide server
+  stalls. A `--rate` run that lost offers only to this client's own scheduling
+  is `inconclusive` and exits `3`, like a workload run.
+- Count runs share one request budget across workers. A slow connection no
+  longer strands its share of the requests while other workers sit idle.
+  Workers no longer get equal shares, so a worker whose requests fail
+  immediately (refused or reset connections) can use most of the budget, as in
+  duration mode; a run with many transport errors may end early with few
+  successful samples.
+- Closed-loop direct reports (without `--rate`) print the exact maximum
+  latency and a success-only latency line. JSON adds `latency.max_us` and a
+  `success_latency` object. Runs with `--rate` print one latency line that
+  includes failures.
 
 ## 0.1.0-alpha.11 — First Signal
 

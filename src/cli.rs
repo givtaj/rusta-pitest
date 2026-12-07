@@ -6,7 +6,9 @@ use crate::catalogue::{ROOTS_BASE_URL, Target, parse_base_url, parse_target};
 #[derive(Parser)]
 #[command(
     version,
-    about = "Test HTTP APIs, generate OpenAPI suites, and measure response times"
+    about = "Test HTTP APIs, generate OpenAPI suites, and measure response times",
+    after_help = "For latency work, add --rate PER_SEC and --duration-secs to get, post or target: \
+fixed-rate (open-loop) arrivals expose server stalls that closed-loop workers hide."
 )]
 pub struct Cli {
     /// Save a versioned JSON report to a new file (keeps terminal output)
@@ -188,9 +190,14 @@ pub struct RunOptions {
     /// Send requests for this many seconds, then finish in-flight requests
     #[arg(long, conflicts_with = "requests", value_parser = clap::value_parser!(u32).range(1..))]
     pub duration_secs: Option<u32>,
-    /// Maximum concurrent requests
-    #[arg(short = 'c', long, default_value_t = 1, value_parser = clap::value_parser!(u16).range(1..))]
-    pub concurrency: u16,
+    /// Maximum concurrent requests (default 1); with --rate, the number of request slots (default and maximum 128)
+    #[arg(short = 'c', long, value_parser = clap::value_parser!(u16).range(1..))]
+    pub concurrency: Option<u16>,
+    /// Start requests at this fixed rate per second (open loop), whatever the
+    /// server's speed; recommended for latency work. Requires --duration-secs.
+    /// A run that lost offers only to this client's scheduling exits 3
+    #[arg(long, requires = "duration_secs", conflicts_with = "requests", value_name = "PER_SEC", value_parser = clap::value_parser!(u32).range(1..=i64::from(crate::rate::MAX_RATE)))]
+    pub rate: Option<u32>,
     /// Per-request timeout, including the full response body
     #[arg(long, default_value_t = 5000, value_parser = clap::value_parser!(u32).range(1..))]
     pub timeout_ms: u32,

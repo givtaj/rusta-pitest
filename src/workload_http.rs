@@ -73,9 +73,36 @@ pub struct RequestSpec {
     pub response_schema: Option<Value>,
     #[serde(default)]
     expect_fields: Vec<FieldAssertion>,
+    /// A body held in memory by a request built in process, as `--rate` builds
+    /// one. Plan files cannot set it; they name `body_file` or `body_env`.
+    #[serde(skip)]
+    pub inline_body: Option<Vec<u8>>,
 }
 
 impl RequestSpec {
+    /// A request built in process with a literal path and literal query pairs.
+    pub fn literal(method: &str, path: &str, query: Vec<(String, String)>) -> Self {
+        Self {
+            method: method.to_owned(),
+            path: RequestPath::Literal(path.to_owned()),
+            query: query
+                .into_iter()
+                .map(|(name, value)| QueryPair {
+                    name,
+                    value: UrlPart::Literal(value),
+                })
+                .collect(),
+            body_env: None,
+            body_file: None,
+            content_type: None,
+            idempotency_key_env: None,
+            expect_status: None,
+            response_schema: None,
+            expect_fields: Vec::new(),
+            inline_body: None,
+        }
+    }
+
     pub(super) fn has_field_assertions(&self) -> bool {
         !self.expect_fields.is_empty()
     }
@@ -192,12 +219,18 @@ pub fn prepare(
     if let Some(query) = encode_query(&spec.query, &actor.fixtures)? {
         url.set_query(Some(&query));
     }
-    if spec.body_env.is_some() && spec.body_file.is_some() {
+    let bodies = [
+        spec.body_env.is_some(),
+        spec.body_file.is_some(),
+        spec.inline_body.is_some(),
+    ]
+    .into_iter()
+    .filter(|bound| *bound)
+    .count();
+    if bodies > 1 {
         return Err("conflicting_body_bindings".into());
     }
-    if (method == Method::GET || method == Method::HEAD)
-        && (spec.body_env.is_some() || spec.body_file.is_some())
-    {
+    if (method == Method::GET || method == Method::HEAD) && bodies > 0 {
         return Err("bodyless_method_has_body".into());
     }
     if let Some(status) = spec.expect_status
@@ -274,6 +307,11 @@ pub fn prepare(
             Some(body.into_bytes())
         } else if let Some(path) = &spec.body_file {
             Some(read_body(root, path)?)
+        } else if let Some(body) = &spec.inline_body {
+            if body.len() > MAX_BODY_BYTES {
+                return Err("body_exceeds_65536_byte_limit".into());
+            }
+            Some(body.clone())
         } else {
             None
         };
@@ -678,18 +716,7 @@ mod tests {
     }
 
     fn spec(method: &str, path: &str) -> RequestSpec {
-        RequestSpec {
-            method: method.into(),
-            path: RequestPath::Literal(path.into()),
-            query: Vec::new(),
-            body_env: None,
-            body_file: None,
-            content_type: None,
-            idempotency_key_env: None,
-            expect_status: None,
-            response_schema: None,
-            expect_fields: Vec::new(),
-        }
+        RequestSpec::literal(method, path, Vec::new())
     }
 
     fn actor() -> Actor {
@@ -999,6 +1026,34 @@ mod tests {
                 .unwrap(),
             "conflicting_body_bindings"
         );
+        // A body held in memory is a third binding and conflicts with either.
+        for (body_env, body_file) in [(Some("BODY"), None), (None, Some("body.bin"))] {
+            let mut request = spec("POST", "/items");
+            request.body_env = body_env.map(Into::into);
+            request.body_file = body_file.map(Into::into);
+            request.inline_body = Some(b"{}".to_vec());
+            assert_eq!(
+                prepare(&base(), &actor(), &request, Path::new("."), false, true)
+                    .err()
+                    .unwrap(),
+                "conflicting_body_bindings"
+            );
+        }
+        let mut request = spec("GET", "/items");
+        request.inline_body = Some(b"{}".to_vec());
+        assert_eq!(preview(&request).err().unwrap(), "bodyless_method_has_body");
+    }
+
+    #[test]
+    fn plan_files_cannot_supply_an_in_memory_body() {
+        let parsed = serde_json::from_value::<RequestSpec>(serde_json::json!({
+            "method": "POST", "path": "/items", "inline_body": [123, 125],
+        }));
+        assert!(parsed.is_err());
+        let parsed: RequestSpec =
+            serde_json::from_value(serde_json::json!({"method": "POST", "path": "/items"}))
+                .unwrap();
+        assert!(parsed.inline_body.is_none());
     }
 
     #[test]
@@ -1445,6 +1500,39 @@ mod tests {
         let plan = prepare(&server.url, &actor(), &request, Path::new("."), true, false).unwrap();
         assert_eq!(execute(&http, &plan).await.reason, "unexpected_status");
         assert_eq!(server.captured.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn an_in_memory_body_is_sent_without_reading_any_file() {
+        let server = Server::start(response(201, b"ok"));
+        let body = br#"{"name":"caf\u00e9"}"#.to_vec();
+        let mut request = RequestSpec::literal(
+            "POST",
+            "/items",
+            vec![("k".into(), "a b".into()), ("k".into(), "".into())],
+        );
+        request.content_type = Some("application/json".into());
+        request.inline_body = Some(body.clone());
+        request.expect_status = Some(201);
+        // No plan directory exists, so nothing can be read from one.
+        let missing = Path::new("/missing-rusta-plan-directory");
+        let plan = prepare(&server.url, &actor(), &request, missing, true, true).unwrap();
+        let outcome = execute(&client(500).unwrap(), &plan).await;
+        assert!(outcome.passed, "{}", outcome.reason);
+        {
+            let captured = server.captured.lock().unwrap();
+            assert_eq!(captured.len(), 1);
+            assert_eq!(captured[0].path, "/prefix/items?k=a%20b&k=");
+            assert_eq!(captured[0].headers["content-type"], "application/json");
+            assert_eq!(captured[0].body, body);
+        }
+        request.inline_body = Some(vec![b'x'; MAX_BODY_BYTES + 1]);
+        assert_eq!(
+            prepare(&server.url, &actor(), &request, missing, true, true)
+                .err()
+                .unwrap(),
+            "body_exceeds_65536_byte_limit"
+        );
     }
 
     #[tokio::test]
