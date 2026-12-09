@@ -1,13 +1,32 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-alpha.12 — Accurate load measurement
 
-- Add a `Dockerfile` that builds the CLI from source into a small non-root
-  image for Linux x86_64 or arm64, with `tini` as the entrypoint so Ctrl-C and
-  `docker stop` interrupt a run. CI builds the image and runs
-  `scripts/container-smoke.py` against it when its build files change. A maintainer-run workflow publishes
-  the image for x86_64 and arm64 to `ghcr.io/givtaj/rusta-pitest`.
-  See [Run rusta-pitest in Docker](docs/docker.md).
+- `get`, `post`, and `target` accept `--rate PER_SEC` (1 to 2,000) with
+  `--duration-secs` to start requests on a fixed schedule through the open-loop
+  workload engine. Use it for latency work: closed-loop percentiles hide server
+  stalls. A `--rate` run that lost offers only to this client's own scheduling
+  is `inconclusive` and exits `3`, like a workload run.
+- Separate generator limits from target failures. A workload run that lost
+  offers only to `scheduler_late` now reports `verdict: inconclusive` and
+  exits `3` instead of `1`, including catch-up refusals counted as
+  `scheduler_late`. Its `passed` field stays `false`. Any target
+  failure still reports `fail` and exits `1`. Scripts that test for exit
+  code `1` exactly should also handle `3`.
+- A capacity trial that lost offers only to `scheduler_late`, with no
+  cancelled requests and every completed request passing, reports
+  `verdict: inconclusive` and no longer stops the search. Those levels are
+  listed in `generator_limited_levels`, and `first_failure` only records
+  target failures. A capacity run exits `3` when generator losses left a
+  sequence without a repeatedly passing level, and no sequence was
+  interrupted, failed a confirmation, or failed a search trial before any
+  level passed.
+  `limit_is_lower_bound` marks a passing sequence whose reported level sits
+  below a generator-limited level.
+- Workload reports and capacity trials add `generator.limited` and
+  `generator.scheduler_late_unsent`. Workload and capacity reports add a
+  top-level `verdict`, which is `preview` when nothing was sent. See
+  [Generator limits](docs/workloads.md#generator-limits-and-inconclusive-runs).
 - Fix the open-loop scheduler dropping its own requests above roughly 100–200
   arrivals/second. `max_start_lag_ms` is now the only rule that skips an
   arrival for lateness: an arrival is no longer skipped because the next one
@@ -38,34 +57,6 @@
   sustained trials follow the same lateness and catch-up rules as workloads;
   capacity reports have no `late_policy` field, so the tool version identifies
   the change.
-- Report schema versions stay at 2 for workload reports and 1 for capacity
-  reports: the changes above add a count, change the `late_policy` value, or
-  change which unsent reason a refusal gets, and are listed here.
-- Separate generator limits from target failures. A workload run that lost
-  offers only to `scheduler_late` now reports `verdict: inconclusive` and
-  exits `3` instead of `1`, including catch-up refusals counted as
-  `scheduler_late`. Its `passed` field stays `false`. Any target
-  failure still reports `fail` and exits `1`. Scripts that test for exit
-  code `1` exactly should also handle `3`.
-- A capacity trial that lost offers only to `scheduler_late`, with no
-  cancelled requests and every completed request passing, reports
-  `verdict: inconclusive` and no longer stops the search. Those levels are
-  listed in `generator_limited_levels`, and `first_failure` only records
-  target failures. A capacity run exits `3` when generator losses left a
-  sequence without a repeatedly passing level, and no sequence was
-  interrupted, failed a confirmation, or failed a search trial before any
-  level passed.
-  `limit_is_lower_bound` marks a passing sequence whose reported level sits
-  below a generator-limited level.
-- Workload reports and capacity trials add `generator.limited` and
-  `generator.scheduler_late_unsent`. Workload and capacity reports add a
-  top-level `verdict`, which is `preview` when nothing was sent. See
-  [Generator limits](docs/workloads.md#generator-limits-and-inconclusive-runs).
-- `get`, `post`, and `target` accept `--rate PER_SEC` (1 to 2,000) with
-  `--duration-secs` to start requests on a fixed schedule through the open-loop
-  workload engine. Use it for latency work: closed-loop percentiles hide server
-  stalls. A `--rate` run that lost offers only to this client's own scheduling
-  is `inconclusive` and exits `3`, like a workload run.
 - Count runs share one request budget across workers. A slow connection no
   longer strands its share of the requests while other workers sit idle.
   Workers no longer get equal shares, so a worker whose requests fail
@@ -76,6 +67,29 @@
   latency and a success-only latency line. JSON adds `latency.max_us` and a
   `success_latency` object. Runs with `--rate` print one latency line that
   includes failures.
+- Add a `Dockerfile` that builds the CLI from source into a small non-root
+  image for Linux x86_64 or arm64, with `tini` as the entrypoint so Ctrl-C and
+  `docker stop` interrupt a run. CI builds the image and runs
+  `scripts/container-smoke.py` against it when its build files change. A
+  maintainer-run workflow publishes the image for x86_64 and arm64 to
+  `ghcr.io/givtaj/rusta-pitest`: `main` from the main branch, and a version
+  and `latest` from a version tag, starting with this release. The image is a
+  convenience, not a release artifact. See
+  [Run rusta-pitest in Docker](docs/docker.md).
+- Add real-time calibration tests that compare reported numbers with loopback
+  fixture servers of known behaviour: at 1,000 offers/second at least 99.9% of
+  offers must start, with start lag p95 within 10 ms; a fixed 20 ms server delay
+  must be reported as 20 ms; and a one-second server stall must show in the
+  reported maximum and, for open-loop runs, in p99. They run with `cargo test`
+  on Linux and macOS.
+- Update the locked `serde`, `serde_core` and `serde_derive` dependencies from
+  1.0.229, which was yanked, to 1.0.230.
+- Report schema versions stay at 2 for workload reports and 1 for request and
+  capacity reports. The changes above add fields and counts, change the
+  `late_policy` value, or change which unsent reason a refusal gets.
+
+See the [alpha.12 release notes](docs/releases/v0.1.0-alpha.12.md) for the
+upgrade notes and a loopback walkthrough of `--rate` and its verdicts.
 
 ## 0.1.0-alpha.11 — First Signal
 

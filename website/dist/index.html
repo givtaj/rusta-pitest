@@ -37,8 +37,8 @@
           ></a
         >
         <nav aria-label="Site">
-          <a href="#jobs">What it does</a><a href="#report">Sample report</a
-          ><a href="#install">Install</a
+          <a href="#jobs">What it does</a><a href="#measure">How it measures</a
+          ><a href="#report">Sample report</a><a href="#install">Install</a
           ><a class="repo" href="https://github.com/givtaj/rusta-pitest"
             >GitHub</a
           >
@@ -72,10 +72,10 @@
               <span class="bar-meta">Loopback only</span>
             </div>
             <div class="panel">
-              <pre class="session"><code><span class="prompt">$</span> <span id="code-hero">docker run --rm ghcr.io/givtaj/rusta-pitest:main demo</span>
+              <pre class="session"><code><span class="prompt">$</span> <span id="code-hero">docker run --rm ghcr.io/givtaj/rusta-pitest:latest demo</span>
 <b class="ok">PASS</b> — GET /health returned 200 (expected 200)
 
-<span class="prompt">$</span> docker run --rm ghcr.io/givtaj/rusta-pitest:main demo --expect-status 204
+<span class="prompt">$</span> docker run --rm ghcr.io/givtaj/rusta-pitest:latest demo --expect-status 204
 <b class="bad">FAIL</b> — GET /health returned 200 (expected 204)
 <span class="prompt">exit 1</span></code></pre>
               <div class="report-foot">
@@ -119,15 +119,112 @@ rusta-pitest suite run api.suite.json</code></pre>
               <p class="category">Load</p>
               <h3>How fast under load?</h3>
               <p>
-                Send a burst of concurrent requests and read the latency
-                percentiles. Authored workloads add request mixes, phases and
-                thresholds that fail the run.
+                Start requests on a fixed schedule and read latency percentiles
+                that include server stalls. Authored workloads add request
+                mixes, phases and thresholds that fail the run.
               </p>
               <pre><code>rusta-pitest get "$API_URL" \
-  --requests 200 --concurrency 4 \
+  --rate 50 --duration-secs 30 \
   --expect-status 200</code></pre>
             </li>
           </ul>
+        </div>
+      </section>
+      <section class="measure" id="measure" aria-labelledby="measure-heading">
+        <div class="wrap guide">
+          <div class="guide-head">
+            <p class="category">How it measures</p>
+            <h2 id="measure-heading">Load numbers you can defend.</h2>
+            <p>
+              A closed-loop load test waits for each response before it sends
+              the next request. When the server stalls, it sends less, records
+              a few slow samples and reports a calm p99. rusta-pitest keeps to
+              its schedule, counts every request, and tells you when the limit
+              was your machine rather than your API.
+            </p>
+            <a
+              class="doclink"
+              href="https://github.com/givtaj/rusta-pitest/blob/v0.1.0-alpha.12/docs/releases/v0.1.0-alpha.12.md"
+              >Try a fixed-rate run on loopback</a
+            >
+          </div>
+          <div class="inspector terminal" role="group" aria-labelledby="measure-demo-title">
+            <div class="bar">
+              <span class="terminalmark" aria-hidden="true">›_</span>
+              <h3 id="measure-demo-title">An inconclusive run</h3>
+              <span class="bar-meta">Recorded</span>
+            </div>
+            <div class="panel">
+              <pre class="session"><code><span class="prompt">$</span> rusta-pitest get http://127.0.0.1:8000/ --rate 20 --duration-secs 2
+Offered: 40 | Started: 30 | Unsent: 10
+Passed: 30 | Failed: 0 | Cancelled: 0
+Outcomes: passed=30, scheduler_late=10
+The client, not the target, fell behind its schedule, so the target was not judged.
+<b class="warn">Verdict: INCONCLUSIVE</b>
+<span class="prompt">exit 3</span></code></pre>
+              <div class="report-foot">
+                <span>Excerpt from an alpha.12 run against a loopback server,
+                  with the client paused for half a second on purpose.</span>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="wrap">
+          <ul class="principles">
+            <li>
+              <h3>Requests start on schedule.</h3>
+              <p>
+                With <code>--rate</code>, requests start at fixed times however
+                slow the server gets, so a stall shows up in p99 instead of
+                disappearing.
+              </p>
+            </li>
+            <li>
+              <h3>Every request is accounted for.</h3>
+              <p>
+                Offered equals started plus unsent, and each unsent request
+                carries its reason. Failed requests are counted, timed and
+                reported, never dropped from the numbers.
+              </p>
+            </li>
+            <li>
+              <h3>Your machine is not blamed on your API.</h3>
+              <p>
+                If this machine could not start requests on time, the run is
+                inconclusive and exits 3. It is not a pass and not a fail.
+                Lower the rate and run it again.
+              </p>
+            </li>
+            <li>
+              <h3>Checked against known servers.</h3>
+              <p>
+                Tests run on every change, on Linux and macOS, against loopback
+                servers of known behaviour. At 1,000 requests a second 99.9%
+                must start, a 20 ms delay must read as 20 ms, and a one-second
+                freeze must show in the fixed-rate p99.
+              </p>
+            </li>
+          </ul>
+          <div class="limits">
+            <h3>What it does not do</h3>
+            <ul>
+              <li>
+                Load comes from one machine. <code>--rate</code> accepts up to
+                2,000 requests a second, which is not a promise that your
+                machine can sustain it.
+              </li>
+              <li>HTTP/1.1 only, with no retries, redirects or proxies.</li>
+              <li>
+                Percentiles come from an HDR histogram with three significant
+                digits.
+              </li>
+              <li>
+                There is no warmup for <code>get</code>, <code>post</code> or
+                <code>target</code>, so connection setup counts in the first
+                requests.
+              </li>
+            </ul>
+          </div>
         </div>
       </section>
       <section class="wrap guide" id="report" aria-labelledby="report-heading">
@@ -145,7 +242,7 @@ rusta-pitest suite run api.suite.json</code></pre>
           </p>
           <a
             class="doclink"
-            href="https://github.com/givtaj/rusta-pitest/blob/6cc334f4d6fb64d65df62fb7f41f8dbe24a4d77a/docs/workloads.md#private-actor-fixtures"
+            href="https://github.com/givtaj/rusta-pitest/blob/v0.1.0-alpha.12/docs/workloads.md#private-actor-fixtures"
             >Reproduce the tenant check</a
           >
         </div>
@@ -232,7 +329,7 @@ rusta-pitest suite run api.suite.json</code></pre>
               </li>
               <li>
                 <strong>Point it at your API.</strong>
-                <a href="https://github.com/givtaj/rusta-pitest/blob/6cc334f4d6fb64d65df62fb7f41f8dbe24a4d77a/README.md#check-your-own-api"
+                <a href="https://github.com/givtaj/rusta-pitest/blob/v0.1.0-alpha.12/README.md#check-your-own-api"
                   >Check your own endpoint</a
                 >
                 with the same assertion.
@@ -258,34 +355,34 @@ rusta-pitest suite run api.suite.json</code></pre>
                 <span>Docker</span
                 ><button type="button" data-copy="code-docker">Copy</button>
               </div>
-              <pre class="command"><code id="code-docker">docker run --rm ghcr.io/givtaj/rusta-pitest:main demo</code></pre>
-              <p class="tab-note">Images for Linux x86_64 and arm64, built from the <code>main</code> branch, which is ahead of alpha.11. <a href="https://github.com/givtaj/rusta-pitest/blob/main/docs/docker.md">Docker guide</a> covers reaching your own service and saving reports.</p>
+              <pre class="command"><code id="code-docker">docker run --rm ghcr.io/givtaj/rusta-pitest:0.1.0-alpha.12 demo</code></pre>
+              <p class="tab-note">The alpha.12 image for Linux x86_64 and arm64, built from the release tag. <a href="https://github.com/givtaj/rusta-pitest/blob/main/docs/docker.md">Docker guide</a> covers reaching your own service and saving reports.</p>
             </div>
             <div class="tab-panel" id="panel-mac">
               <div class="code-head">
                 <span>macOS · Apple silicon</span
                 ><button type="button" data-copy="code-mac">Copy</button>
               </div>
-              <pre class="command"><code id="code-mac">A=rusta-pitest-v0.1.0-alpha.11-aarch64-apple-darwin
-B=https://github.com/givtaj/rusta-pitest/releases/download/v0.1.0-alpha.11
+              <pre class="command"><code id="code-mac">A=rusta-pitest-v0.1.0-alpha.12-aarch64-apple-darwin
+B=https://github.com/givtaj/rusta-pitest/releases/download/v0.1.0-alpha.12
 curl -fsSL -O "$B/$A.tar.gz" -O "$B/SHA256SUMS" &amp;&amp;
   grep "$A" SHA256SUMS | shasum -a 256 -c - &amp;&amp;
   tar -xzf "$A.tar.gz" &amp;&amp; cd "$A" &amp;&amp;
   ./rusta-pitest demo</code></pre>
-              <p class="tab-note">Downloads alpha.11, stops if the SHA-256 does not match, then runs the demo. The binary is not signed or notarized. <a href="https://github.com/givtaj/rusta-pitest/blob/6cc334f4d6fb64d65df62fb7f41f8dbe24a4d77a/README.md#install-the-alpha">Manual steps</a></p>
+              <p class="tab-note">Downloads alpha.12, stops if the SHA-256 does not match, then runs the demo. The binary is not signed or notarized. <a href="https://github.com/givtaj/rusta-pitest/blob/v0.1.0-alpha.12/README.md#install-the-alpha">Manual steps</a></p>
             </div>
             <div class="tab-panel" id="panel-linux">
               <div class="code-head">
                 <span>Linux · x86_64</span
                 ><button type="button" data-copy="code-linux">Copy</button>
               </div>
-              <pre class="command"><code id="code-linux">A=rusta-pitest-v0.1.0-alpha.11-x86_64-unknown-linux-gnu
-B=https://github.com/givtaj/rusta-pitest/releases/download/v0.1.0-alpha.11
+              <pre class="command"><code id="code-linux">A=rusta-pitest-v0.1.0-alpha.12-x86_64-unknown-linux-gnu
+B=https://github.com/givtaj/rusta-pitest/releases/download/v0.1.0-alpha.12
 curl -fsSL -O "$B/$A.tar.gz" -O "$B/SHA256SUMS" &amp;&amp;
   grep "$A" SHA256SUMS | sha256sum -c - &amp;&amp;
   tar -xzf "$A.tar.gz" &amp;&amp; cd "$A" &amp;&amp;
   ./rusta-pitest demo</code></pre>
-              <p class="tab-note">Downloads alpha.11, stops if the SHA-256 does not match, then runs the demo. Needs Ubuntu 24.04 or a compatible glibc. <a href="https://github.com/givtaj/rusta-pitest/blob/6cc334f4d6fb64d65df62fb7f41f8dbe24a4d77a/README.md#install-the-alpha">Manual steps</a></p>
+              <p class="tab-note">Downloads alpha.12, stops if the SHA-256 does not match, then runs the demo. Needs Ubuntu 24.04 or a compatible glibc. <a href="https://github.com/givtaj/rusta-pitest/blob/v0.1.0-alpha.12/README.md#install-the-alpha">Manual steps</a></p>
             </div>
             <div class="tab-panel" id="panel-cargo">
               <div class="code-head">
@@ -294,9 +391,9 @@ curl -fsSL -O "$B/$A.tar.gz" -O "$B/SHA256SUMS" &amp;&amp;
               </div>
               <pre class="command"><code id="code-cargo">cargo install --locked \
   --git https://github.com/givtaj/rusta-pitest.git \
-  --tag v0.1.0-alpha.11 rusta-pitest &amp;&amp;
+  --tag v0.1.0-alpha.12 rusta-pitest &amp;&amp;
   rusta-pitest demo</code></pre>
-              <p class="tab-note">Builds alpha.11 from source with a current stable Rust toolchain and puts <code>rusta-pitest</code> on your PATH.</p>
+              <p class="tab-note">Builds alpha.12 from source with a current stable Rust toolchain and puts <code>rusta-pitest</code> on your PATH.</p>
             </div>
             <span id="copy-status" class="sr" role="status"></span>
           </fieldset>
@@ -307,21 +404,21 @@ curl -fsSL -O "$B/$A.tar.gz" -O "$B/SHA256SUMS" &amp;&amp;
           <h2 id="guides-heading">Next steps</h2>
           <ul class="resource-list">
             <li>
-              <a href="https://github.com/givtaj/rusta-pitest/blob/6cc334f4d6fb64d65df62fb7f41f8dbe24a4d77a/README.md#check-your-own-api">Check your own API</a>
+              <a href="https://github.com/givtaj/rusta-pitest/blob/v0.1.0-alpha.12/README.md#check-your-own-api">Check your own API</a>
               <p>
                 Check a GET response, or use the wizard for a custom POST. It
                 asks before it sends anything that writes.
               </p>
             </li>
             <li>
-              <a href="https://github.com/givtaj/rusta-pitest/blob/6cc334f4d6fb64d65df62fb7f41f8dbe24a4d77a/docs/workloads.md">Write a workload</a>
+              <a href="https://github.com/givtaj/rusta-pitest/blob/v0.1.0-alpha.12/docs/workloads.md">Write a workload</a>
               <p>
                 Describe users, a request mix and latency thresholds, then
                 preview the plan before any request leaves your machine.
               </p>
             </li>
             <li>
-              <a href="https://github.com/givtaj/rusta-pitest/blob/6cc334f4d6fb64d65df62fb7f41f8dbe24a4d77a/docs/json-reports.md">Read a JSON report</a>
+              <a href="https://github.com/givtaj/rusta-pitest/blob/v0.1.0-alpha.12/docs/json-reports.md">Read a JSON report</a>
               <p>
                 Identify the report kind and schema version before evaluating
                 results.
@@ -361,8 +458,8 @@ curl -fsSL -O "$B/$A.tar.gz" -O "$B/SHA256SUMS" &amp;&amp;
     <footer>
       <div class="wrap">
         <span class="foot-brand">rusta-pitest</span><span>Apache 2.0</span
-        ><a href="https://github.com/givtaj/rusta-pitest/blob/6cc334f4d6fb64d65df62fb7f41f8dbe24a4d77a/CONTRIBUTING.md">Contribute</a
-        ><a href="https://github.com/givtaj/rusta-pitest/releases/tag/v0.1.0-alpha.11">Release notes</a>
+        ><a href="https://github.com/givtaj/rusta-pitest/blob/v0.1.0-alpha.12/CONTRIBUTING.md">Contribute</a
+        ><a href="https://github.com/givtaj/rusta-pitest/releases/tag/v0.1.0-alpha.12">Release notes</a>
       </div>
     </footer>
   </body>

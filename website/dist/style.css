@@ -905,3 +905,80 @@ h1 {
     display: none;
   }
 }
+
+/* How it measures. */
+.measure {
+  border-bottom: 1px solid var(--border);
+  scroll-margin-top: 1.5rem;
+}
+.measure .guide {
+  padding-bottom: clamp(2rem, 4vw, 3rem);
+}
+.session b.warn {
+  color: #f4d58d;
+}
+.principles {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1.6rem;
+}
+.principles li {
+  min-width: 0;
+  border-top: 2px solid var(--ink);
+  padding-top: 1rem;
+}
+.principles h3 {
+  font-size: 1.14rem;
+  line-height: 1.25;
+  letter-spacing: -0.03em;
+}
+.principles p {
+  margin-top: 0.55rem;
+  line-height: 1.55;
+  color: var(--soft);
+}
+.principles code,
+.limits code {
+  font: 0.88em var(--mono);
+  white-space: nowrap;
+}
+.limits {
+  margin: clamp(2rem, 4vw, 2.8rem) 0 clamp(2.6rem, 5vw, 4.2rem);
+  padding: 1.2rem 1.35rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: #fff;
+}
+.limits h3 {
+  font-size: 1.05rem;
+  letter-spacing: -0.02em;
+}
+.limits ul {
+  margin-top: 0.6rem;
+  padding-left: 1.2rem;
+  line-height: 1.6;
+  color: var(--soft);
+  columns: 2;
+  column-gap: 2.6rem;
+}
+.limits li {
+  break-inside: avoid;
+}
+@media (max-width: 900px) {
+  .principles {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 740px) {
+  .principles {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .limits ul {
+    columns: 1;
+  }
+  nav a[href="#measure"] {
+    display: none;
+  }
+}
