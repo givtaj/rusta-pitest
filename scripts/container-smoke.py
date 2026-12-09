@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Exercise a locally built rusta-pitest container image.
 
-Every container runs with networking disabled, a read-only root filesystem and
-no capabilities. Nothing is pulled, published or sent outside the container.
+Every container runs with a read-only root filesystem and no capabilities.
+All but one also run with networking disabled; that one reaches only a
+listener this script opens on this machine's loopback address. Nothing is
+pulled or published.
 """
 
 import argparse
@@ -11,28 +13,33 @@ import io
 import json
 import os
 from pathlib import Path
+import platform
 import re
+import socket
 import subprocess
 import tarfile
 import tempfile
+import threading
 import time
 
-HARDENING = ["--pull=never", "--network", "none", "--read-only", "--cap-drop=ALL",
-             "--security-opt=no-new-privileges"]
+HARDENING = ["--pull=never", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges"]
+OFFLINE = [*HARDENING, "--network", "none"]
 BINARY = "/usr/local/bin/rusta-pitest"
-ENTRYPOINT = ["/usr/local/bin/tini", "-s", "--", BINARY]
+ENTRYPOINT = ["/usr/bin/tini", "-s", "--", BINARY]
 REQUIRED_FILES = {
     "usr/local/bin/rusta-pitest",
-    "usr/local/bin/tini",
+    "usr/bin/tini",
     "usr/share/doc/rusta-pitest/LICENSE",
     "usr/share/doc/rusta-pitest/THIRD-PARTY-NOTICES.txt",
     "usr/share/doc/rusta-pitest/THIRD-PARTY-MANIFEST.json",
     "usr/share/doc/rusta-pitest/RUST-STDLIB-LICENSE.html",
     "usr/share/doc/tini/copyright",
+    "var/lib/dpkg/status.d/tini",
     "etc/ssl/certs/ca-certificates.crt",
-    "work/examples/workload.json",
 }
 SHELLS = {"sh", "bash", "dash", "ash", "busybox"}
+ROOT = Path(__file__).resolve().parents[1]
+STARTED = []
 
 
 def require(condition, message):
@@ -40,25 +47,65 @@ def require(condition, message):
         raise SystemExit(f"container smoke failed: {message}")
 
 
-def docker(*args, timeout=120):
-    return subprocess.run(["docker", *args], capture_output=True, text=True, timeout=timeout)
+def docker(*args, timeout=120, text=True):
+    try:
+        return subprocess.run(["docker", *args], capture_output=True, text=text, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise SystemExit(f"container smoke failed: docker {args[0]} did not finish in {timeout} s") from None
 
 
-def checked(*args, timeout=120):
-    result = docker(*args, timeout=timeout)
-    require(result.returncode == 0, f"docker {' '.join(args[:2])}: {result.stderr.strip()}")
+def checked(*args):
+    result = docker(*args)
+    require(result.returncode == 0, f"docker {args[0]}: {result.stderr.strip()}")
     return result.stdout.strip()
 
 
+def named():
+    """Name the next container so that it can be removed however this script ends."""
+    STARTED.append(f"rusta-smoke-{os.getpid()}-{len(STARTED)}")
+    return ["--name", STARTED[-1]]
+
+
+def start(*args):
+    """Start a detached container that is allowed 30 seconds to stop; return its name."""
+    checked("run", "--detach", *named(), "--stop-timeout", "30", *args)
+    return STARTED[-1]
+
+
 def stop(container):
-    """Stop a detached container; return the seconds it took and its exit code."""
-    try:
-        started = time.monotonic()
-        checked("stop", "-t", "20", container)
-        seconds = time.monotonic() - started
-        return seconds, json.loads(checked("inspect", container))[0]["State"]["ExitCode"]
-    finally:
-        docker("rm", "--force", container)
+    """Run a plain `docker stop`; return the seconds it took and the exit code."""
+    started = time.monotonic()
+    checked("stop", container)
+    seconds = time.monotonic() - started
+    return seconds, json.loads(checked("inspect", container))[0]["State"]["ExitCode"]
+
+
+class SilentListener:
+    """Accept connections on this machine's loopback address and never answer."""
+
+    def __init__(self):
+        self.server = socket.create_server(("127.0.0.1", 0))
+        self.port = self.server.getsockname()[1]
+        self.connections = []
+        self.reached = threading.Event()
+        threading.Thread(target=self.accept, daemon=True).start()
+
+    def accept(self):
+        while True:
+            try:
+                connection, _ = self.server.accept()
+            except OSError:
+                return
+            self.connections.append(connection)
+            self.reached.set()
+
+
+def host_loopback():
+    """Return the `docker run` options and host name that reach this machine's loopback."""
+    engine = checked("info", "--format", "{{.OperatingSystem}}")
+    if platform.system() == "Linux" and "Docker Desktop" not in engine:
+        return ["--network", "host"], "127.0.0.1"
+    return [], "host.docker.internal"
 
 
 def main():
@@ -71,12 +118,12 @@ def main():
     image = args.image
     version = args.expected_version
     if version is None:
-        manifest = (Path(__file__).resolve().parents[1] / "Cargo.toml").read_text()
+        manifest = (ROOT / "Cargo.toml").read_text()
         package = manifest.split("[package]", 1)[1].split("\n[", 1)[0]
         version = re.search(r'^version\s*=\s*"([^"\n]+)"\s*$', package, re.MULTILINE).group(1)
 
     def run(*cli_args, options=()):
-        return docker("run", "--rm", *HARDENING, *options, image, *cli_args)
+        return docker("run", "--rm", *named(), *OFFLINE, *options, image, *cli_args)
 
     config = json.loads(checked("image", "inspect", image))[0]["Config"]
     require(config["User"] == "65532:65532", f"image user is {config['User']!r}")
@@ -85,11 +132,9 @@ def main():
     require(config.get("StopSignal") == "SIGINT", "stop signal is not SIGINT")
 
     # The runtime has no shell, so list the filesystem from a stopped container.
-    container = checked("create", "--pull=never", image)
-    try:
-        exported = subprocess.run(["docker", "export", container], capture_output=True, timeout=120, check=True)
-    finally:
-        checked("rm", container)
+    checked("create", *named(), "--pull=never", image)
+    exported = docker("export", STARTED[-1], text=False)
+    require(exported.returncode == 0, f"docker export: {exported.stderr.decode(errors='replace').strip()}")
     with tarfile.open(fileobj=io.BytesIO(exported.stdout)) as filesystem:
         members = {(member.name[2:] if member.name.startswith("./") else member.name): member
                    for member in filesystem.getmembers()}
@@ -97,6 +142,13 @@ def main():
     require(REQUIRED_FILES <= files, f"missing files: {sorted(REQUIRED_FILES - files)}")
     shells = sorted(name for name in members if name.rsplit("/", 1)[-1] in SHELLS)
     require(not shells, f"runtime unexpectedly has a shell: {shells}")
+    # The bundled examples are the ones Git tracks, as in a release archive.
+    tracked = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "--", "examples"],
+                             capture_output=True, text=True)
+    examples = ({name for name in tracked.stdout.split("\0") if name} if tracked.returncode == 0 else
+                {path.relative_to(ROOT).as_posix() for path in (ROOT / "examples").rglob("*") if path.is_file()})
+    bundled = {name[len("work/"):] for name in files if name.startswith("work/")}
+    require(bundled == examples, f"bundled examples differ from this checkout: {sorted(bundled ^ examples)}")
 
     default = run()
     require(default.returncode == 0 and "Usage:" in default.stdout, "default command did not print help")
@@ -137,21 +189,30 @@ def main():
         require(again.returncode != 0 and hashlib.sha256(path.read_bytes()).hexdigest() == before,
                 "an existing report was not preserved")
 
-        # A stop is an interrupt. An open-loop run handles it: it cancels the
-        # remaining offers and still writes its report. Port 9 on the
-        # container's own loopback refuses connections, so each request fails.
-        container = checked("run", "--detach", *HARDENING, *mount, image, "get", "http://127.0.0.1:9/",
-                            "--rate", "1", "--duration-secs", "30", "--output", "interrupted.json")
-        time.sleep(2)
+        # A stop is an interrupt, and an open-loop run answers it with a drain:
+        # it offers nothing more, waits for the requests in flight and still
+        # writes its report. The listener never answers, so each request stays
+        # in flight for its 5-second timeout and the stop has to outlast it.
+        listener = SilentListener()
+        network, host = host_loopback()
+        container = start(*HARDENING, *network, *mount, image, "get", f"http://{host}:{listener.port}/",
+                          "--rate", "1", "--duration-secs", "60", "--output", "interrupted.json")
+        listener.reached.wait(15)
+        time.sleep(1)
         seconds, exit_code = stop(container)
+        require(exit_code == 1 and seconds < 20, f"draining run: stop took {seconds:.1f}s, exit {exit_code}")
         interrupted = Path(folder) / "interrupted.json"
-        require(seconds < 10 and exit_code == 1, f"interrupted run: stop took {seconds:.1f}s, exit {exit_code}")
-        require(interrupted.is_file() and json.loads(interrupted.read_text())["interrupted"] is True,
-                "an interrupted run did not save its report")
+        require(interrupted.is_file(), "an interrupted run did not save its report")
+        drained = json.loads(interrupted.read_text())
+        require(drained["interrupted"] is True, "the report of a stopped run is not marked interrupted")
+        require(seconds >= 2 and drained["counts"]["reasons"].get("timeout", 0) >= 1,
+                f"no request was in flight when the run was stopped, so no drain was tested: stop took "
+                f"{seconds:.1f}s with {drained['counts']['reasons']}; the container has to reach "
+                f"{host}:{listener.port} on this machine")
 
     # The wizard waits on stdin and installs no signal handler. As PID 1 it
     # would ignore the stop until Docker kills it; behind tini it ends at once.
-    container = checked("run", "--detach", "--interactive", *HARDENING, image, "wizard")
+    container = start("--interactive", *OFFLINE, image, "wizard")
     time.sleep(1)
     seconds, exit_code = stop(container)
     require(seconds < 10 and exit_code == 130, f"waiting wizard: stop took {seconds:.1f}s, exit {exit_code}")
@@ -161,4 +222,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    finally:
+        if STARTED:
+            subprocess.run(["docker", "rm", "--force", *STARTED], capture_output=True)

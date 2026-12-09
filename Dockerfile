@@ -12,11 +12,13 @@ FROM ${RUST_IMAGE} AS build
 
 # git lets build.rs record the source revision and python3 runs the notice
 # generator. tini becomes PID 1 so Ctrl-C and `docker stop` reach the CLI with
-# their normal meaning. rust-docs supplies the standard library license notice.
+# their normal meaning. rust-docs supplies the standard library license notice;
+# the rest of that component, about 900 MB of HTML, is removed again here.
 RUN apt-get update \
     && apt-get install --yes --no-install-recommends git python3 tini \
     && rm -rf /var/lib/apt/lists/* \
-    && rustup component add rust-docs
+    && rustup component add rust-docs \
+    && rm -rf "$(rustc --print sysroot)/share/doc/rust/html"
 
 # Optional: limit parallel rustc jobs with --build-arg CARGO_BUILD_JOBS=4.
 ARG CARGO_BUILD_JOBS
@@ -24,6 +26,11 @@ ARG CARGO_BUILD_JOBS
 # The build context is mounted read-only for this step and is never stored in
 # a layer. build.rs records the Git revision when the context is a full
 # checkout (a .git directory); otherwise reports carry `git_revision: null`.
+#
+# tini keeps its Debian path, copyright file and package record, the last in
+# the form the runtime base uses, so image scanners can identify it. In a full
+# checkout the bundled examples are the tracked ones: untracked files are
+# dropped. Without Git metadata every file under examples/ is bundled.
 WORKDIR /src
 RUN --mount=type=bind,target=/src \
     --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
@@ -32,20 +39,24 @@ RUN --mount=type=bind,target=/src \
     && python3 scripts/generate-notices.py --output-dir /tmp/notices \
     && python3 scripts/generate-notices.py --output-dir /tmp/notices --check --offline \
     && install -D -m 0755 /tmp/target/release/rusta-pitest /out/usr/local/bin/rusta-pitest \
-    && install -D -m 0755 /usr/bin/tini /out/usr/local/bin/tini \
     && install -D -m 0644 -t /out/usr/share/doc/rusta-pitest \
         LICENSE \
         /tmp/notices/THIRD-PARTY-NOTICES.txt \
         /tmp/notices/THIRD-PARTY-MANIFEST.json \
         /tmp/notices/RUST-STDLIB-LICENSE.html \
+    && install -D -m 0755 /usr/bin/tini /out/usr/bin/tini \
     && install -D -m 0644 /usr/share/doc/tini/copyright /out/usr/share/doc/tini/copyright \
-    && mkdir -p /out/work/examples \
+    && mkdir -p /out/var/lib/dpkg/status.d /out/work/examples \
+    && dpkg-query --status tini > /out/var/lib/dpkg/status.d/tini \
     && cp -R examples/* /out/work/examples/ \
+    && { git ls-files -z --others --directory -- examples 2>/dev/null || true; } \
+        | (cd /out/work && xargs -0 -r rm -rf --) \
     && rm -rf /tmp/target /tmp/notices
 
 FROM ${RUNTIME_IMAGE}
 
 COPY --from=build /out/usr/ /usr/
+COPY --from=build /out/var/ /var/
 # The bundled examples sit in the working directory, so README commands such
 # as `workload run examples/workload.json` work unchanged. Mounting your own
 # folder at /work replaces them.
@@ -58,9 +69,12 @@ LABEL org.opencontainers.image.title="rusta-pitest" \
       org.opencontainers.image.licenses="Apache-2.0"
 
 USER 65532:65532
+# Fail the build, not the first run, if the binaries cannot start on this base
+# image, for example when RUNTIME_IMAGE has an older C library.
+RUN ["/usr/bin/tini", "-s", "--", "/usr/local/bin/rusta-pitest", "--version"]
 # Workload, capacity and --rate runs treat an interrupt as stop early and report.
 STOPSIGNAL SIGINT
 # -s keeps tini quiet when it is not PID 1, as under `docker run --init`.
-ENTRYPOINT ["/usr/local/bin/tini", "-s", "--", "/usr/local/bin/rusta-pitest"]
+ENTRYPOINT ["/usr/bin/tini", "-s", "--", "/usr/local/bin/rusta-pitest"]
 # With no arguments the CLI opens an interactive wizard; show help instead.
 CMD ["--help"]

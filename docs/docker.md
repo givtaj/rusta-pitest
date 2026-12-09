@@ -1,13 +1,15 @@
 # Run rusta-pitest in Docker
 
 The `Dockerfile` at the root of the repository builds the CLI from source and
-packages it on a small glibc base image. You need Docker Engine 23.0 or later,
-or a current Docker Desktop: the build uses BuildKit, their default builder.
-Rust is not required on your machine.
+packages it on a small glibc base image. Rust is not required on your machine.
+The build needs BuildKit, the default builder in Docker Desktop and in Docker
+Engine 23.0 or later with the Buildx plugin. If the build stops with
+`the --mount option requires BuildKit`, install that plugin.
 
 No image is published to a registry yet, so you build it locally. The first
-build downloads the Rust build image (about 1 GB on disk), compiles the CLI and
-takes a few minutes. Later builds reuse those layers.
+build downloads the Rust build image, compiles the CLI and takes a few minutes
+and just under 2 GB of disk. Later builds reuse the downloaded images and
+crates, but any change to the source compiles the CLI again.
 
 ## Build the image and run the demo
 
@@ -17,10 +19,9 @@ Build directly from GitHub, without cloning.
 docker build -t rusta-pitest https://github.com/givtaj/rusta-pitest.git#main
 ```
 
-`main` is the development branch. The `Dockerfile` was added after
-`v0.1.0-alpha.11`, so no release tag has it yet; once one does, put that tag
-after the `#` to build a released version. From a clone of this repository,
-run `docker build -t rusta-pitest .` instead.
+`main` is the development branch. To build a release instead, put its tag
+after the `#`; release tags after `v0.1.0-alpha.11` include the `Dockerfile`.
+From a clone of this repository, run `docker build -t rusta-pitest .` instead.
 
 Run the local HTTP demo. It starts a temporary server inside the container,
 sends one `GET /health`, and needs no network.
@@ -55,7 +56,7 @@ service depends on where it runs.
 | --- | --- | --- |
 | On your machine, with Docker Desktop (macOS, Windows) | `http://host.docker.internal:PORT` | none |
 | On your machine, with Docker Engine on Linux | `http://127.0.0.1:PORT` | `--network host` |
-| In another container | `http://SERVICE:PORT` | `--network` naming that container's network |
+| In another container | `http://NAME:PORT` | `--network NETWORK` |
 | On the internet or your LAN | its normal URL | none |
 
 ```sh
@@ -66,34 +67,74 @@ A service that listens only on your machine's loopback address is reachable
 through `host.docker.internal` on Docker Desktop and through `--network host`
 on Linux.
 
-## Use the wizard and stop a run
+For a service in another container, `NAME` is that container's name or its
+Compose service name, and `PORT` is the port it listens on inside its
+container, not the port published on your machine. `NETWORK` is a user-defined
+network that container is attached to, such as `PROJECT_default` for a Compose
+project. Docker's default `bridge` network does not resolve container names.
+
+## Use the wizard
 
 The wizard reads your answers from the terminal, so run it with `-it`:
-`docker run --rm -it rusta-pitest wizard`.
+`docker run --rm -it rusta-pitest wizard`. Without `-it` it gets no input,
+prints `Cancelled.` and exits with code `0`.
 
-Ctrl-C and `docker stop` interrupt a run as Ctrl-C does outside Docker. A
-workload, a capacity sweep or a `--rate` run stops offering requests, drains
-and still writes its report, marked interrupted
-([scheduling and bounds](workloads.md#scheduling-and-bounds)). `docker stop`
-kills the container 10 seconds after the interrupt. That covers the default
-5-second drain; with a longer `drain_timeout_ms` or `--timeout-ms`, allow more
-time, for example `docker stop -t 30 NAME`.
+The wizard's first two shortcuts and the `target` and `profile sleepapi`
+commands aim at `127.0.0.1`, which in a container is the container itself. In
+the wizard, pick a choice that asks for a URL, and give those commands
+`--base-url`, each time with a URL from the table above. With `--network host`
+on Linux the defaults work unchanged.
+
+## Stop a run
+
+Ctrl-C in the terminal that runs `docker run`, and `docker stop`, interrupt a
+run as Ctrl-C does outside Docker. A workload, a capacity sweep or a `--rate`
+run stops offering requests, waits for the requests in flight and still writes
+its report, marked interrupted
+([scheduling and bounds](workloads.md#scheduling-and-bounds)). Any other run
+ends at once.
+
+`docker stop` puts a deadline on that wait. When its timeout ends, Docker
+kills the container: the run exits with code `137`, writes no report and can
+leave a `.rusta-pitest-*.tmp` file in the mounted folder. Do not rely on the
+default timeout. Docker documents 10 seconds, the Docker daemon can be
+configured with another value, and a Docker Desktop install tested for this
+page allowed about 3 seconds. The wait lasts at most the plan's
+`drain_timeout_ms`, or `--timeout-ms` for a `--rate` run, both 5 seconds by
+default; a capacity sweep waits its `timeout_ms` plus one second. Set a stop
+timeout that covers it, when you start the run or when you stop it.
+
+```sh
+docker run --rm --stop-timeout 30 rusta-pitest get http://host.docker.internal:8000/ --rate 20 --duration-secs 60
+docker stop -t 30 NAME
+```
+
+In Compose, set `stop_grace_period: 30s` on the service. Signals other than an
+interrupt end a run at once without a report. That includes SIGTERM, which
+`docker kill -s TERM` and `timeout` send by default; use `docker kill -s INT`
+or `timeout -s INT`.
 
 ## Save reports and read your own files
 
 The container's working directory is `/work`. Mount a folder there to read
-your plans and contracts and to keep reports. Pass your user ID so the files
-belong to you.
+your plans and contracts and to keep reports. Without a mount, a report is
+written inside the container and is removed with it.
 
 ```sh
 docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" \
   rusta-pitest demo --output report.json
 ```
 
-`report.json` appears in the current folder. As elsewhere, `--output` never
-replaces an existing file. Relative paths in arguments resolve inside the
-mounted folder, so `workload run my-plan.json` reads `./my-plan.json`.
-Mounting your folder hides the bundled examples.
+`report.json` appears in the current folder. `--user` runs the CLI with your
+user ID in place of the image's unprivileged user `65532`. Docker Engine on
+Linux needs it: without it the CLI cannot write to your folder and `--output`
+fails with `Permission denied`. Docker Desktop gives the files to you either
+way, so in PowerShell, which has no `id`, use
+`docker run --rm -v "${PWD}:/work" rusta-pitest demo --output report.json`.
+
+As elsewhere, `--output` never replaces an existing file. Relative paths in
+arguments resolve inside the mounted folder, so `workload run my-plan.json`
+reads `./my-plan.json`. Mounting your folder hides the bundled examples.
 
 Pass credentials for workloads and suites with `--env NAME` (which forwards
 the variable from your shell without writing its value in the command) or
@@ -123,26 +164,34 @@ services:
 
 `docker compose up --exit-code-from check` exits with the check's result and
 stops the API afterwards. The health check shown needs `curl` inside your API
-image; use whatever probe your image has.
+image; use whatever probe your image has. For a workload or a `--rate` run,
+give the `check` service `stop_grace_period: 30s`, so that
+[stopping it](#stop-a-run) leaves time for the report.
 
 ## What the image contains
 
 - `/usr/local/bin/rusta-pitest`, built with `cargo build --locked --release`
   for the build machine's architecture. Docker on Apple silicon and on arm64
   Linux produces a native arm64 image; x86_64 hosts produce amd64.
-- [tini](https://github.com/krallin/tini) as the entrypoint, to forward
-  signals to the CLI. You do not need `docker run --init`.
-- CA certificates for HTTPS, the bundled examples in `/work/examples`, and the
-  project license with third-party notices in `/usr/share/doc/rusta-pitest`.
+- [tini](https://github.com/krallin/tini) from Debian as the entrypoint, to
+  forward signals to the CLI. You do not need `docker run --init`.
+- CA certificates for HTTPS, the repository's examples in `/work/examples`,
+  and the project license with third-party notices for the CLI in
+  `/usr/share/doc/rusta-pitest`. tini and the base image's Debian packages
+  keep their own license files under `/usr/share/doc/*/copyright`.
 - No shell and no package manager. The process runs as the unprivileged user
-  `65532`. The image also runs with `--read-only`, `--cap-drop=ALL` and
-  `--network none` when the command needs no network or writable files.
+  `65532`. The image also runs with `--read-only`, `--cap-drop=ALL` and, when
+  the command needs no network, `--network none`. Under `--read-only`,
+  `--output` needs a mounted folder.
 
 Reports identify the build in `runner`. A build from a clone records the
-checkout's `git_revision` and whether its sources were modified. A build from
-a Git URL reports `git_revision: null` unless you add
-`--build-arg BUILDKIT_CONTEXT_KEEP_GIT_DIR=1`. `runner.target` is
-`x86_64-unknown-linux-gnu` or `aarch64-unknown-linux-gnu`.
+checkout's `git_revision` and, as `source_dirty`, whether its sources were
+modified. Untracked files under `src/` count as modifications, including
+files that only your global Git ignore file hides, and a Windows checkout with
+CRLF line endings can count as modified too. A build from a Git URL, a linked
+worktree or a submodule reports `git_revision: null`; for a Git URL, add
+`--build-arg BUILDKIT_CONTEXT_KEEP_GIT_DIR=1` to record the revision.
+`runner.target` is `x86_64-unknown-linux-gnu` or `aarch64-unknown-linux-gnu`.
 
 Useful build arguments:
 
@@ -150,6 +199,13 @@ Useful build arguments:
 | --- | --- |
 | `CARGO_BUILD_JOBS` | Limit parallel compiler jobs, for example `4` on a shared machine |
 | `RUST_IMAGE`, `RUNTIME_IMAGE` | Replace or pin the build and runtime base images |
+
+`RUST_IMAGE` has to be a Debian-based image with `rustup`, such as the
+official `rust` images. `RUNTIME_IMAGE` needs the C library of the same Debian
+release or a newer one; the build runs `rusta-pitest --version` on it and
+fails if the binary cannot start. Both defaults are tags that move, and Docker
+reuses the copies it already has: add `--pull` to a build to fetch the current
+ones, or pass an image with its digest to pin one.
 
 ## Limits
 

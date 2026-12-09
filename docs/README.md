@@ -5,7 +5,8 @@ extracted release, open the folder containing the executable and use
 `./rusta-pitest`. In a source checkout, use `cargo run --locked --` in place
 of the executable. Paths beginning with `examples/` are relative to the
 extracted folder or the repository root. With the [Docker image](docker.md), use
-`docker run --rm rusta-pitest` in place of the executable.
+`docker run --rm rusta-pitest` in place of the executable; that page explains
+how to reach a service on `127.0.0.1` and how to mount your files.
 
 | What do you want to check? | Start here | When are requests sent? |
 | --- | --- | --- |

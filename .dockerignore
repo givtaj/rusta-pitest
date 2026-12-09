@@ -1,8 +1,12 @@
-# Allowlist: send only what the image build reads, so local files such as
-# saved reports or .env files never reach the builder. `.git` is included so
-# build.rs can record the source revision.
+# Allowlist: only the paths below are sent to the builder, which keeps local
+# files such as target/, saved reports and .env files out of the build. `.git`
+# is sent whole so that build.rs can record the source revision, and
+# `.gitignore` so that ignored files under src/ do not count as source changes.
+# The build mounts this context for one step and copies only the bundled
+# examples from it into the image.
 *
 !.git
+!.gitignore
 !Cargo.toml
 !Cargo.lock
 !build.rs
