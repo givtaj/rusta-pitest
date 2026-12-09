@@ -6,12 +6,47 @@ The build needs BuildKit, the default builder in Docker Desktop and in Docker
 Engine 23.0 or later with the Buildx plugin. If the build stops with
 `the --mount option requires BuildKit`, install that plugin.
 
-No image is published to a registry yet, so you build it locally. The first
-build downloads the Rust build image and compiles the CLI. It takes a few
-minutes, needs about 2.5 GB of free disk while it runs and keeps about 1.7 GB
-afterwards. Later builds reuse the downloaded images and crates, but any new
-commit, and any other change to `.git` or to a file the build reads, compiles
-the CLI again.
+You can pull a published image or build your own. A build downloads the Rust
+build image and compiles the CLI. The first one takes a few minutes, needs
+about 2.5 GB of free disk while it runs and keeps about 1.7 GB afterwards.
+Later builds reuse the downloaded images and crates, but any new commit, and
+any other change to `.git` or to a file the build reads, compiles the CLI
+again.
+
+## Use the published image
+
+A maintainer publishes images for Linux x86_64 and arm64 to the GitHub
+Container Registry with the
+[Container image workflow](../.github/workflows/container.yml). Pulling one
+needs no build and no GitHub account.
+
+```sh
+docker run --rm ghcr.io/givtaj/rusta-pitest:main demo
+```
+
+| Tag | What it is |
+| --- | --- |
+| `main` | The development branch as of the last publication |
+| `sha-` and 12 characters | One published commit of `main`; it does not move |
+| a version, such as `0.1.0-alpha.12` | That release tag; it is never replaced |
+| `latest` | The newest published version |
+
+Release tags up to `v0.1.0-alpha.11` have no `Dockerfile`, so versions and
+`latest` start with the release after it. Until then, use `main`. Every
+published image passed the same smoke test as a local build on both
+architectures, and its reports name the commit it was built from in
+`runner.git_revision`.
+
+The rest of this page writes `rusta-pitest` for the image. Either put the full
+name in its place, or give the image that short name once:
+
+```sh
+docker pull ghcr.io/givtaj/rusta-pitest:main
+docker tag ghcr.io/givtaj/rusta-pitest:main rusta-pitest
+```
+
+If the pull is refused or the tag is missing, no image has been published for
+it yet: build the image instead.
 
 ## Build the image and run the demo
 
@@ -255,10 +290,10 @@ ones, or pass an image with its digest to pin one.
 ## Limits
 
 - CI builds the image and runs `scripts/container-smoke.py` against it on
-  Linux x86_64 for every change. The arm64 build is checked by hand on Docker
-  Desktop for Apple silicon.
-- The image is not a release artifact. Release archives remain the reference
-  builds, and Linux arm64 is outside the
+  Linux x86_64 for every change, and on Linux arm64 too when the image's
+  inputs change and before anything is published.
+- The published image is a convenience, not a release artifact. Release
+  archives remain the reference builds, and Linux arm64 is outside the
   [supported release platforms](release-policy.md#supported-release-scope).
 - Docker Desktop runs containers in a virtual machine and routes traffic to
   your machine through it. Latency and throughput measured this way include
