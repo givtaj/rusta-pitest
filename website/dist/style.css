@@ -307,7 +307,8 @@ h1 em {
   border-radius: 50%;
   font: 700 1.15rem/1 var(--mono);
 }
-.verdict h3 {
+.verdict h3,
+.verdict-title {
   font-size: clamp(1.3rem, 2.1vw, 1.85rem);
   letter-spacing: -0.045em;
 }
@@ -532,7 +533,8 @@ footer .foot-brand {
   .panel {
     padding: 1rem;
   }
-  .verdict h3 {
+  .verdict h3,
+  .verdict-title {
     font-size: 1.4rem;
   }
   .resource-list {
@@ -655,10 +657,251 @@ footer .foot-brand {
   .exit {
     font-size: 0.72rem;
   }
-  .verdict h3 {
+  .verdict h3,
+  .verdict-title {
     font-size: 1.19rem;
   }
   .switcher span {
     white-space: normal;
+  }
+}
+
+/* Home page sections added with the check, contract and load layout. */
+.stage {
+  margin-left: 0.2rem;
+  border: 1px solid var(--rust);
+  color: var(--rust);
+  border-radius: 99rem;
+  padding: 0.1rem 0.5rem;
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+.fineprint {
+  margin-top: 1.3rem;
+  font-size: 0.88rem;
+  color: var(--soft);
+}
+.session {
+  font: 0.86rem/1.7 var(--mono);
+  padding-bottom: 1.1rem;
+  margin-bottom: 1rem;
+  border-bottom: 1px solid #3c5350;
+}
+.session .prompt {
+  color: #b6c8c0;
+}
+.session b.ok {
+  color: #c4eb9d;
+}
+.session b.bad {
+  color: #ffb19a;
+}
+.terminal .report-foot span {
+  font-family: inherit;
+  line-height: 1.45;
+}
+button.ghost {
+  flex: none;
+  background: transparent;
+  color: #f5f8ee;
+  border-color: #526764;
+}
+button.ghost:hover {
+  background: #2c4944;
+}
+.verdict-title {
+  font-size: clamp(1.3rem, 2.1vw, 1.85rem);
+  font-weight: 700;
+  letter-spacing: -0.045em;
+}
+.jobs {
+  background: #edf1e9;
+  border-bottom: 1px solid var(--border);
+  padding: clamp(2.6rem, 5vw, 4.2rem) 0;
+  scroll-margin-top: 1.5rem;
+}
+.jobs h2,
+.status h2 {
+  font-size: clamp(1.7rem, 3vw, 2.4rem);
+  line-height: 1.06;
+  letter-spacing: -0.055em;
+  font-weight: 650;
+}
+.job-list {
+  list-style: none;
+  padding: 0;
+  margin-top: 1.7rem;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1.4rem;
+}
+.job-list li {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+  min-width: 0;
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  padding: 1.35rem;
+}
+.job-list .category {
+  color: var(--rust);
+}
+.job-list .category:before {
+  display: none;
+}
+.job-list h3 {
+  font-size: 1.32rem;
+  letter-spacing: -0.04em;
+}
+.job-list p:not(.category) {
+  line-height: 1.55;
+  color: var(--soft);
+}
+.job-list pre {
+  margin-top: auto;
+  background: var(--ink);
+  color: #f5f8ee;
+  border-radius: 0.35rem;
+  padding: 0.85rem 0.95rem;
+  font: 0.8rem/1.65 var(--mono);
+}
+.guide .inspector {
+  align-self: center;
+}
+.guide-head .provenance {
+  margin-top: 0.85rem;
+  font-size: 0.88rem;
+}
+.install {
+  border-top: 1px solid var(--border);
+  background: #fafbf6;
+  scroll-margin-top: 1.5rem;
+}
+.steps {
+  margin: 1.2rem 0 0;
+  padding-left: 1.3rem;
+  max-width: 30rem;
+  line-height: 1.55;
+  color: var(--soft);
+}
+.steps li + li {
+  margin-top: 0.55rem;
+}
+.steps strong {
+  color: var(--ink);
+}
+.tabs {
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  overflow: hidden;
+}
+.tabs > input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+}
+.tabs > label {
+  flex: 1 1 auto;
+  text-align: center;
+  padding: 0.8rem 0.9rem;
+  font-weight: 600;
+  font-size: 0.93rem;
+  cursor: pointer;
+  color: var(--soft);
+  background: #edf1e9;
+  border-bottom: 1px solid var(--border);
+}
+.tabs > label:hover {
+  text-decoration: underline;
+}
+.tabs > input:checked + label {
+  background: #fff;
+  color: var(--ink);
+  border-bottom-color: #fff;
+  box-shadow: inset 0 3px 0 var(--rust);
+}
+.tabs > input:focus-visible + label {
+  outline: 3px solid #0275a6;
+  outline-offset: -3px;
+}
+.tab-panel {
+  display: none;
+  flex: 0 0 100%;
+  min-width: 0;
+}
+#via-docker:checked ~ #panel-docker,
+#via-mac:checked ~ #panel-mac,
+#via-linux:checked ~ #panel-linux,
+#via-cargo:checked ~ #panel-cargo {
+  display: block;
+}
+.tab-note {
+  padding: 0.85rem 1.1rem 1rem;
+  border-top: 1px solid #dfe5dc;
+  font-size: 0.9rem;
+  line-height: 1.55;
+  color: var(--soft);
+}
+.status {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+  gap: clamp(2rem, 5vw, 4.5rem);
+  padding-block: clamp(2.6rem, 5vw, 4.2rem);
+}
+.status p {
+  margin-top: 0.8rem;
+  line-height: 1.6;
+  color: var(--soft);
+  max-width: 36rem;
+}
+.primary.accent {
+  background: var(--rust);
+}
+.primary.accent:hover {
+  background: #8f321d;
+}
+@media (max-width: 900px) {
+  .job-list {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 740px) {
+  .status {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  nav a[href="#report"] {
+    display: none;
+  }
+}
+@media (max-width: 470px) {
+  .tabs > label {
+    padding: 0.75rem 0.4rem;
+    font-size: 0.86rem;
+  }
+  .actions {
+    flex-wrap: wrap;
+    gap: 1rem 1.3rem;
+  }
+}
+h1 {
+  font-size: clamp(2.9rem, 5vw, 4.3rem);
+}
+@media (max-width: 740px) {
+  h1 {
+    font-size: clamp(2.6rem, 11.5vw, 4rem);
+  }
+}
+.brand {
+  white-space: nowrap;
+}
+@media (max-width: 470px) {
+  nav a[href="#jobs"] {
+    display: none;
   }
 }

@@ -62,29 +62,31 @@ function showOutcome() {
 inputs.forEach((input) => input.addEventListener("change", showOutcome));
 window.addEventListener("pageshow", showOutcome);
 
-const copyButton = document.getElementById("copy");
-const command = document.getElementById("command");
 const copyStatus = document.getElementById("copy-status");
-let resetLabel;
 
-copyButton.addEventListener("click", async () => {
-  clearTimeout(resetLabel);
-  try {
-    await navigator.clipboard.writeText(command.textContent);
-    copyButton.textContent = "Copied";
-    copyStatus.textContent = "Preview command copied.";
-  } catch {
-    const range = document.createRange();
-    range.selectNodeContents(command);
-    const selection = window.getSelection();
-    selection.removeAllRanges();
-    selection.addRange(range);
-    copyButton.textContent = "Text selected";
-    copyStatus.textContent =
-      "Command selected. Use your device’s copy shortcut.";
-  }
-  resetLabel = setTimeout(() => {
-    copyButton.textContent = "Copy command";
-    copyStatus.textContent = "";
-  }, 3500);
+document.querySelectorAll("button[data-copy]").forEach((button) => {
+  const source = document.getElementById(button.dataset.copy);
+  const label = button.textContent;
+  let resetLabel;
+  button.addEventListener("click", async () => {
+    clearTimeout(resetLabel);
+    try {
+      await navigator.clipboard.writeText(source.textContent);
+      button.textContent = "Copied";
+      copyStatus.textContent = "Command copied.";
+    } catch {
+      const range = document.createRange();
+      range.selectNodeContents(source);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      button.textContent = "Text selected";
+      copyStatus.textContent =
+        "Command selected. Use your device’s copy shortcut.";
+    }
+    resetLabel = setTimeout(() => {
+      button.textContent = label;
+      copyStatus.textContent = "";
+    }, 3500);
+  });
 });
