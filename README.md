@@ -4,9 +4,11 @@ Use rusta-pitest to check the status of an HTTP endpoint, validate responses
 against an OpenAPI contract, or measure latency under load. Each run can save
 a versioned JSON report.
 
-Start with the [local HTTP demo](#try-one-http-check). To see whether a
-specific actor received its expected response fields, try the
-[alpha.11 First Signal walkthrough](docs/releases/v0.1.0-alpha.11.md).
+Start with the [local HTTP demo](#try-one-http-check). To measure latency
+without hiding server stalls, try a [fixed-rate run](#fixed-rate-runs-for-latency-work)
+with the [alpha.12 walkthrough](docs/releases/v0.1.0-alpha.12.md). To see
+whether a specific actor received its expected response fields, try the
+[First Signal walkthrough](docs/releases/v0.1.0-alpha.11.md).
 Find other commands in [Choose an API check](docs/README.md).
 
 ## Try one HTTP check
@@ -80,22 +82,22 @@ To execute all 32 requests against a local fixture, follow the
 
 From [GitHub Releases](https://github.com/givtaj/rusta-pitest/releases),
 download `SHA256SUMS` and the archive for your platform from the same release.
-For First Signal, choose `v0.1.0-alpha.11` when its archives are listed.
-Until then, use the source checkout for First Signal or the
-[published alpha.10](https://github.com/givtaj/rusta-pitest/releases/tag/v0.1.0-alpha.10)
-for the local HTTP demo. The Linux x86_64 binary
+Choose `v0.1.0-alpha.12` when its archives are listed. Until then, use the
+[published alpha.11](https://github.com/givtaj/rusta-pitest/releases/tag/v0.1.0-alpha.11),
+which has the demo and First Signal but not `--rate` or the `inconclusive`
+verdict, or build from this source checkout. The Linux x86_64 binary
 requires Ubuntu 24.04 or a compatible glibc environment. The macOS binary
 targets Apple silicon. CLI options and JSON report schemas may change in later
 alpha versions.
 
 Compute the digest with the command for your platform. If you downloaded
-alpha.10, substitute `alpha.10` in the archive filename.
+alpha.11, substitute `alpha.11` in the archive filename.
 
 ```sh
 # macOS arm64
-shasum -a 256 rusta-pitest-v0.1.0-alpha.11-aarch64-apple-darwin.tar.gz
+shasum -a 256 rusta-pitest-v0.1.0-alpha.12-aarch64-apple-darwin.tar.gz
 # Linux x86_64
-sha256sum rusta-pitest-v0.1.0-alpha.11-x86_64-unknown-linux-gnu.tar.gz
+sha256sum rusta-pitest-v0.1.0-alpha.12-x86_64-unknown-linux-gnu.tar.gz
 ```
 
 Compare the complete digest and filename with the matching line in
@@ -109,7 +111,7 @@ current stable Rust toolchain.
 
 ```sh
 cargo install --locked --git https://github.com/givtaj/rusta-pitest.git \
-  --tag v0.1.0-alpha.11 rusta-pitest
+  --tag v0.1.0-alpha.12 rusta-pitest
 rusta-pitest --version
 ```
 
@@ -117,7 +119,7 @@ This alpha is distributed through GitHub; no crates.io publication is required.
 The repository development examples below use `cargo run --release -- ...`;
 after installation, use `rusta-pitest ...` with the same arguments.
 
-See the [alpha.11 release notes](docs/releases/v0.1.0-alpha.11.md),
+See the [alpha.12 release notes](docs/releases/v0.1.0-alpha.12.md),
 [release thresholds](docs/release-policy.md), and [changelog](CHANGELOG.md).
 The release thresholds govern release quality. Authored workloads additionally
 provide per-run latency and failure thresholds; direct benchmarks and generated
@@ -202,6 +204,9 @@ failed, cancelled and unsent requests, scoped thresholds, per-route latency,
 and bounded timing evidence. There is no request queue, automatic retry, or
 automatic authentication renewal. Execution requires `--execute`, an explicit
 `--base-url`, every referenced `--operation`, and `--allow-writes` for writes.
+From alpha.12, a run that lost offers only to this client's own scheduling is
+`inconclusive` and exits `3` instead of `1`; see
+[generator limits](docs/workloads.md#generator-limits-and-inconclusive-runs).
 See [workloads](docs/workloads.md) for a runnable localhost fixture, the complete
 plan, credential handling, sequence semantics, limits, and schema-v2 reports.
 
@@ -395,9 +400,9 @@ Exit codes: `0` when every request meets its status and enabled contract checks,
 a profile dry run completes, or the wizard is cancelled; `1` for failed checks
 or runner/report errors; `2` for invalid command-line arguments; `3` for a
 `--rate` run that is `inconclusive` because only this client's scheduling lost
-offers. Generic requests check status codes. SleepAPI profiles can additionally
-assert response contents with `--validate-contract`; any contract failure exits
-`1`.
+offers. Workload and capacity runs use the same `3`. Generic requests check
+status codes. SleepAPI profiles can additionally assert response contents with
+`--validate-contract`; any contract failure exits `1`.
 
 ## Saving JSON reports
 

@@ -27,7 +27,8 @@ Workers scripts) and `CLOUDFLARE_ACCOUNT_ID`.
 
 ## When a release ships
 
-Update the release tag in the install blocks and footer of `dist/index.html`,
-and the pinned commit in the documentation links. The three files under
-`dist/reports/` were recorded with alpha.9; replace them and the note beside
-the report viewer when you record new ones.
+Update the release tag in the hero, the install blocks, the documentation
+links and the footer of `dist/index.html`. Deploy only after the release's
+archives and its container image are published, since the page links to both.
+The three files under `dist/reports/` were recorded with alpha.9; replace them
+and the note beside the report viewer when you record new ones.

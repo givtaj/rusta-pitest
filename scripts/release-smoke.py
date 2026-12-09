@@ -9,6 +9,7 @@ import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import re
+import signal
 import subprocess
 import tempfile
 import threading
@@ -306,6 +307,76 @@ def main():
             run(["get", f"{origin}/ok", "--output", "get.json"], expected=1)
             assert len(requests) == before, "existing output must fail before traffic"
             assert (directory / "get.json").read_bytes() == original
+
+            # Fixed-rate runs save a workload report whose verdict must agree
+            # with the exit code. The verdicts asserted below do not depend on
+            # host speed: a busy runner can make the healthy run inconclusive,
+            # never failed, and the paused run is inconclusive by construction.
+            def rate_run(name, path, pause_after=None):
+                before = len(requests)
+                process = subprocess.Popen(
+                    [str(binary), "get", f"{origin}{path}", "--rate", "20", "--duration-secs", "2",
+                     "--output", f"{name}.json"],
+                    cwd=directory, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                )
+                try:
+                    if pause_after is not None:
+                        # Stop the client once its schedule is running, so the
+                        # offers due during the pause start more than the 20 ms
+                        # start-lag allowance late and become scheduler_late.
+                        deadline = time.monotonic() + 10
+                        while True:
+                            with lock:
+                                seen = sum(1 for _, sent, _ in requests[before:] if sent == path)
+                            if seen >= pause_after:
+                                break
+                            assert process.poll() is None and time.monotonic() < deadline, (
+                                "fixed-rate run never reached the fixture")
+                            time.sleep(0.005)
+                        process.send_signal(signal.SIGSTOP)
+                        time.sleep(0.5)
+                        process.send_signal(signal.SIGCONT)
+                    stdout, stderr = process.communicate(timeout=15)
+                except BaseException:
+                    process.kill()
+                    process.communicate()
+                    raise
+                saved = directory / f"{name}.json"
+                assert saved.is_file(), (name, process.returncode, stdout, stderr)
+                document = json.loads(saved.read_text())
+                verdict = document["verdict"]
+                assert process.returncode == {"pass": 0, "fail": 1, "inconclusive": 3}[verdict], (
+                    name, verdict, process.returncode, stdout, stderr)
+                assert f"Verdict: {verdict.upper()}" in stdout, stdout
+                assert document["schema_version"] == 2 and document["kind"] == "workload"
+                assert document["passed"] == (verdict == "pass")
+                check_identity(document["runner"])
+                direct = document["direct"]
+                assert (direct["method"], direct["rate_per_sec"], direct["duration_secs"]) == ("GET", 20, 2)
+                counts = document["counts"]
+                assert counts["offered"] == 40, counts
+                assert counts["offered"] == counts["started"] + counts["unsent"]
+                assert counts["started"] == counts["completed"] + counts["cancelled"]
+                assert counts["completed"] == counts["passed"] + counts["failed"]
+                assert counts["in_flight"] == 0 and counts["cancelled"] == 0
+                late = document["generator"]["scheduler_late_unsent"]
+                assert document["generator"]["limited"] == (late > 0)
+                assert counts["reasons"].get("scheduler_late", 0) == late
+                with lock:
+                    sent = sum(1 for _, seen, _ in requests[before:] if seen == path)
+                assert sent == counts["started"], (sent, counts)
+                return verdict, counts, late
+
+            verdict, counts, late = rate_run("rate", "/rate")
+            assert verdict in ("pass", "inconclusive") and counts["failed"] == 0
+            assert counts["unsent"] == late, counts
+            verdict, counts, _ = rate_run("rate-failure", "/failure")
+            assert verdict == "fail" and counts["failed"] == counts["started"] > 0, counts
+            verdict, counts, late = rate_run("rate-paused", "/rate-paused", pause_after=3)
+            assert verdict == "inconclusive" and counts["failed"] == 0, counts
+            assert late > 0 and counts["unsent"] == late, counts
+            print(f"Fixed rate verified: a paused client lost {late} of 40 offers to scheduler_late "
+                  "and exited 3; a failing target exited 1.")
 
             # Exercise the feature using this exact executable, including when
             # the caller is testing the extracted release archive's binary.
@@ -631,6 +702,7 @@ components:
             assert preview["schema_version"] == 2 and preview["kind"] == "workload"
             assert preview["workload_version"] == 1 and preview["mode"] == "preview"
             assert preview["executed"] is False and preview["passed"] is None
+            assert preview["verdict"] == "preview"
             assert preview["runtime_secrets_loaded"] is False
             assert preview["planned_requests"] == 4
             check_identity(preview["runner"])
@@ -681,7 +753,8 @@ components:
             assert workload_report["schema_version"] == 2
             assert workload_report["kind"] == "workload" and workload_report["workload_version"] == 1
             assert workload_report["mode"] == "execute" and workload_report["executed"] is True
-            assert workload_report["passed"] is True
+            assert workload_report["passed"] is True and workload_report["verdict"] == "pass"
+            assert workload_report["generator"] == {"limited": False, "scheduler_late_unsent": 0}
             check_identity(workload_report["runner"])
             counts = workload_report["counts"]
             for key in ("offered", "started", "completed", "passed", "complete_http_responses"):
@@ -728,6 +801,7 @@ components:
                 document = json.loads((directory / f"{name}.report.json").read_text())
                 assert document["schema_version"] == 2 and document["kind"] == "workload"
                 assert document["passed"] == (expected == 0)
+                assert document["verdict"] == ("pass" if expected == 0 else "fail")
                 check_identity(document["runner"])
                 counts = document["counts"]
                 assert counts["offered"] == counts["started"] + counts["unsent"]
@@ -1018,7 +1092,7 @@ components:
         server.shutdown()
         server.server_close()
         worker.join(timeout=2)
-    print(f"Release smoke passed: {version}; GET, POST, duration, statuses, timeout, JSON accounting, OpenAPI JSON/YAML/URL generation and byte limits, decoded alias budgets, expanded schema preflight, previews, authenticated GET/HEAD, cookie bindings/isolation/denial, reserved path data, partial-EOF cancellation, schema failure, workload actors/phases/denial/accounting, structured query encoding/preflight/redaction, private per-actor tenant fixtures, First Signal verdicts and exit parity, write opt-in/replay, thresholds/capture loss, redaction and output preservation")
+    print(f"Release smoke passed: {version}; GET, POST, duration, statuses, timeout, JSON accounting, OpenAPI JSON/YAML/URL generation and byte limits, decoded alias budgets, expanded schema preflight, previews, authenticated GET/HEAD, cookie bindings/isolation/denial, reserved path data, partial-EOF cancellation, schema failure, workload actors/phases/denial/accounting, structured query encoding/preflight/redaction, private per-actor tenant fixtures, First Signal verdicts and exit parity, fixed-rate verdicts and exit codes, write opt-in/replay, thresholds/capture loss, redaction and output preservation")
 
 
 if __name__ == "__main__":

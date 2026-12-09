@@ -82,6 +82,16 @@ alias expansion beyond the configured input budget and excessive schema referenc
 expansion before request execution. Small supported inputs must remain usable;
 rejected inputs must preserve existing output files and send no API traffic.
 
+From alpha.12 onward, built and extracted binaries must run `get --rate`
+against a loopback fixture with exact offer counts and a saved `verdict` that
+matches the exit code: a healthy target passes or, on a busy host, is
+`inconclusive`; a failing target is `fail` with exit `1`; and a client paused
+mid-run is `inconclusive` with exit `3`, every lost offer counted as
+`scheduler_late`. Executed workload reports must carry a `verdict` and a
+`generator` object, and previews `verdict: preview`. The real-time calibration
+tests in `tests/calibration.rs` are part of `cargo test` on every supported
+platform; none may be ignored.
+
 The initial public alpha has 46 Rust tests. The Python suite includes four
 offline build-provenance regressions and notice-generation tests. The final
 published release records the observed counts; all discovered tests must pass.
