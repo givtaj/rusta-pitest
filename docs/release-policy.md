@@ -131,8 +131,8 @@ other external service.
 - macOS arm64 built and tested on the selected GitHub runner. Intel macOS and
   Windows are unverified. The macOS executable is unsigned and not notarized.
 - The `Dockerfile` builds a container image from source for Linux x86_64 or
-  arm64. CI builds and smoke-tests it on x86_64 for every change, and on both
-  architectures when the image's inputs change. A maintainer may publish it
+  arm64. CI builds and smoke-tests it on both architectures when a pull
+  request changes its build files or examples. A maintainer may publish it
   to `ghcr.io/givtaj/rusta-pitest` by running the `Container image` workflow
   for `main` or for a version tag; the workflow smoke-tests both
   architectures first and refuses to replace a published version. The image

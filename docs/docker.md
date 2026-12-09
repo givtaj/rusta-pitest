@@ -290,8 +290,9 @@ ones, or pass an image with its digest to pin one.
 ## Limits
 
 - CI builds the image and runs `scripts/container-smoke.py` against it on
-  Linux x86_64 for every change, and on Linux arm64 too when the image's
-  inputs change and before anything is published.
+  Linux x86_64 and arm64 when a pull request changes the image's build files
+  or examples, and before anything is published. Other changes to the CLI
+  are not tested in the image until then.
 - The published image is a convenience, not a release artifact. Release
   archives remain the reference builds, and Linux arm64 is outside the
   [supported release platforms](release-policy.md#supported-release-scope).

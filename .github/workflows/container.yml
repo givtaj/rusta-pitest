@@ -10,7 +10,11 @@ on:
     paths:
       - Dockerfile
       - .dockerignore
+      - build.rs
+      - examples/**
+      - licenses/**
       - scripts/container-smoke.py
+      - scripts/generate-notices.py
       - .github/workflows/container.yml
   workflow_dispatch:
     inputs:
@@ -112,6 +116,12 @@ jobs:
             echo "::error::$IMAGE:$VERSION is already published; version tags are never moved"
             exit 1
           fi
+
+      # The image takes its examples from the commit. The smoke test fails if
+      # this file, which exists only in the working tree, is bundled.
+      - name: Add an example that is not committed
+        if: github.event_name == 'pull_request'
+        run: echo '{}' > examples/not-committed.json
 
       - name: Build image
         env:

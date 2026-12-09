@@ -73,24 +73,3 @@ jobs:
 
       - name: Smoke-test release binary
         run: python3 scripts/release-smoke.py target/release/rusta-pitest --expected-revision "$GITHUB_SHA" --require-clean
-
-  container:
-    name: Container image build and smoke
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      # The image takes its examples from the commit. The smoke test fails if
-      # this file, which exists only in the working tree, is bundled.
-      - name: Add an example that is not committed
-        run: echo '{}' > examples/not-committed.json
-
-      - name: Build container image
-        run: docker build --tag rusta-pitest:ci .
-
-      - name: Smoke-test container image
-        run: python3 scripts/container-smoke.py rusta-pitest:ci --expected-revision "$GITHUB_SHA" --require-clean

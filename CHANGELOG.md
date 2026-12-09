@@ -5,7 +5,7 @@
 - Add a `Dockerfile` that builds the CLI from source into a small non-root
   image for Linux x86_64 or arm64, with `tini` as the entrypoint so Ctrl-C and
   `docker stop` interrupt a run. CI builds the image and runs
-  `scripts/container-smoke.py` against it. A maintainer-run workflow publishes
+  `scripts/container-smoke.py` against it when its build files change. A maintainer-run workflow publishes
   the image for x86_64 and arm64 to `ghcr.io/givtaj/rusta-pitest`.
   See [Run rusta-pitest in Docker](docs/docker.md).
 - Fix the open-loop scheduler dropping its own requests above roughly 100–200
