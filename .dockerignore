@@ -1,10 +1,11 @@
 # Allowlist: only the paths below are sent to the builder. Files elsewhere in
 # the checkout, such as target/, saved reports or a .env file, stay out of the
-# build. `.git` is sent whole so that build.rs can record the source revision,
-# and `.gitignore` so that ignored files under src/ do not count as source
-# changes. The build mounts this context for one step. Of its files, only
-# LICENSE and the examples are copied into the image as they are; the texts
-# under licenses/ become part of the generated notices.
+# build. `.git` is sent whole so that build.rs can record the source revision
+# and the build can read the committed examples, and `.gitignore` so that
+# ignored files under src/ do not count as source changes. The build mounts
+# this context for one step. From it the image gets LICENSE as it is, the
+# examples (those of the commit when a revision is recorded) and, inside the
+# generated notices, the texts under licenses/.
 *
 !.git
 !.gitignore

@@ -67,6 +67,11 @@ jobs:
         with:
           persist-credentials: false
 
+      # The image takes its examples from the commit. The smoke test fails if
+      # this file, which exists only in the working tree, is bundled.
+      - name: Add an example that is not committed
+        run: echo '{}' > examples/not-committed.json
+
       - name: Build container image
         run: docker build --tag rusta-pitest:ci .
 

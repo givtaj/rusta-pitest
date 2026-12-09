@@ -32,6 +32,8 @@ sends one `GET /health`, and needs no network.
 docker run --rm rusta-pitest demo
 ```
 
+The output starts with this line, followed by the request statistics:
+
 ```text
 PASS — GET /health returned 200 (expected 200)
 ```
@@ -42,8 +44,8 @@ works as a pass/fail step in scripts and CI.
 
 Arguments after the image name are the same as for the installed
 `rusta-pitest`. Without arguments the image prints `--help`. The image holds
-the bundled `examples/` in its working directory, so the README previews work
-unchanged.
+the bundled `examples/` in its working directory, so the README's workload
+preview works unchanged.
 
 ```sh
 docker run --rm rusta-pitest workload run examples/workload.json
@@ -81,26 +83,31 @@ The wizard reads your answers from the terminal, so run it with `-it`:
 `docker run --rm -it rusta-pitest wizard`. Without `-it` it gets no input,
 prints `Cancelled.` and exits with code `0`.
 
-The wizard's first two shortcuts and the `target` and `profile sleepapi`
-commands aim at `127.0.0.1`, which in a container is the container itself. In
-the wizard, pick a choice that asks for a URL, and give those commands
-`--base-url`, each time with a URL from the table above. With `--network host`
-on Linux the defaults work unchanged.
+Wizard choices 1 and 2 aim at `127.0.0.1` without asking. Choices 5 and 6
+offer a `127.0.0.1` address as the default, and so do the `target` and
+`profile sleepapi` commands. In a container that address is the container
+itself, and the run ends with `Transport errors`. In the wizard, pick one of
+choices 3 to 6 and type a URL from the table above instead of pressing Enter;
+choices 5 and 6 take only the origin, such as
+`http://host.docker.internal:4301`. Give the commands `--base-url` with such
+an origin. With `--network host` on Linux the defaults work unchanged.
 
 ## Stop a run
 
 Ctrl-C in the terminal that runs `docker run`, and `docker stop`, interrupt a
 run as Ctrl-C does outside Docker. A workload, a capacity sweep or a `--rate`
-run stops offering requests, waits for the requests in flight and still writes
-its report, marked interrupted
-([scheduling and bounds](workloads.md#scheduling-and-bounds)). Any other run
-ends at once.
+run stops offering requests, waits for the requests in flight, then prints its
+summary and, with `--output`, saves its report
+([scheduling and bounds](workloads.md#scheduling-and-bounds)). Both are marked
+interrupted, and the run exits with code `1`. Any other run ends at once with
+code `130`.
 
 `docker stop` puts a deadline on that wait and on writing the report. When
-its timeout ends, Docker kills the container: the run exits with code `137`
-and leaves no report. Do not rely on the default timeout. Docker documents 10
-seconds, the Docker daemon can be configured with another value, and a Docker
-Desktop install tested for this page allowed about 3 seconds.
+its timeout ends, Docker kills the container: the run exits with code `137`,
+prints no summary and leaves no report. Do not rely on the default timeout.
+Docker documents 10 seconds, the Docker daemon can be configured with another
+value, and a Docker Desktop install tested for this page allowed about 3
+seconds.
 
 The stop timeout has to cover two things. The wait lasts at most the plan's
 `drain_timeout_ms`, or `--timeout-ms` for a `--rate` run, both 5 seconds by
@@ -156,7 +163,17 @@ the files to you either way, so in PowerShell, which has no `id`, use
 
 As elsewhere, `--output` never replaces an existing file. Relative paths in
 arguments resolve inside the mounted folder, so `workload run my-plan.json`
-reads `./my-plan.json`. Mounting your folder hides the bundled examples.
+reads `./my-plan.json`. Mounting your folder at `/work` hides the bundled
+examples. To keep them, mount it somewhere else and write that path in the
+arguments. The README's OpenAPI preview, which saves a suite for a second
+command to read, becomes:
+
+```sh
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/out" \
+  rusta-pitest openapi generate examples/widgets.openapi.yaml --out /out/widgets.suite.json
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/out" \
+  rusta-pitest suite run /out/widgets.suite.json
+```
 
 Pass credentials for workloads and suites with `--env NAME` (which forwards
 the variable from your shell without writing its value in the command) or
@@ -217,7 +234,9 @@ worktree or a submodule reports `git_revision: null`; for a Git URL, add
 The examples in the image are those of the recorded revision. A build without
 a revision takes every file it finds under `examples/`. A clone that borrows
 its objects from another repository, made with `git clone --shared` or
-`--reference`, does not build: Git in the builder cannot read them.
+`--reference`, does not build: Git in the builder cannot read those objects,
+and the build stops before it compiles with `fatal: not a tree object`. Build
+from a plain clone or from the Git URL instead.
 
 Useful build arguments:
 
@@ -248,6 +267,7 @@ ones, or pass an image with its digest to pin one.
 - Saving a report to a folder mounted from Docker Desktop is slow. In a test
   for this page a report at the default evidence limits, about 3 MB, took
   about 15 seconds to save there, and under a second inside the container.
-  The run has not hung, and [a stop](#stop-a-run) has to allow for it.
+  The run has not hung: it prints its summary only after the file is saved.
+  [A stop](#stop-a-run) has to allow for the save.
 - Running an x86_64 image on an arm64 machine through emulation is slow enough
   to limit the load generator. Build the image on the machine that runs it.

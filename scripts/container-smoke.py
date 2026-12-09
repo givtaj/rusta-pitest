@@ -118,15 +118,16 @@ def expected_examples():
     """Return where an image build takes this checkout's examples from, and the files.
 
     The build reads them from the commit when the checkout holds its own Git
-    folder, and from disk otherwise: the builder cannot use the Git data of a
-    linked worktree or a submodule, and a source archive has none.
+    folder with a commit in it, and from disk otherwise: the builder cannot
+    use the Git data of a linked worktree or a submodule, and a source archive
+    has none.
     """
     def git(*args, text=True):
         return subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, text=text)
 
     try:
         if (ROOT / ".git").is_dir() and git("rev-parse", "--verify", "--quiet", "HEAD").returncode == 0:
-            archive = git("archive", "HEAD", "examples", text=False)
+            archive = git("-c", "core.autocrlf=false", "archive", "HEAD", "examples", text=False)
             require(archive.returncode == 0, f"git archive: {archive.stderr.decode(errors='replace').strip()}")
             with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tree:
                 return "the commit", {member.name: tree.extractfile(member).read()
@@ -168,22 +169,27 @@ def main():
     with tarfile.open(fileobj=io.BytesIO(exported.stdout)) as filesystem:
         members = {(member.name[2:] if member.name.startswith("./") else member.name): member
                    for member in filesystem.getmembers()}
-        work = {name[len("work/"):]: member for name, member in members.items() if name.startswith("work/")}
-        bundled = {name: filesystem.extractfile(member).read() for name, member in work.items() if member.isfile()}
+        work = {name: member for name, member in members.items() if name == "work" or name.startswith("work/")}
+        bundled = {name[len("work/"):]: filesystem.extractfile(member).read()
+                   for name, member in work.items() if member.isfile()}
     files = {name for name, member in members.items() if member.isfile()}
     require(REQUIRED_FILES <= files, f"missing files: {sorted(REQUIRED_FILES - files)}")
     shells = sorted(name for name in members if name.rsplit("/", 1)[-1] in SHELLS)
     require(not shells, f"runtime unexpectedly has a shell: {shells}")
-    # The working directory holds this checkout's example files, readable by any user.
+    # The working directory belongs to the image's user and holds this
+    # checkout's example files, which any user can read.
     origin, examples = expected_examples()
     require(bundled.keys() == examples.keys(),
             f"bundled examples compared with {origin}: missing {sorted(examples.keys() - bundled.keys())}, "
             f"unexpected {sorted(bundled.keys() - examples.keys())}")
     changed = sorted(name for name in examples if bundled[name] != examples[name])
     require(not changed, f"bundled examples differ from {origin}: {changed}")
-    closed = sorted(name for name, member in work.items()
-                    if (member.uid, member.gid) != (65532, 65532) or not member.mode & 0o004 or member.mode & 0o022)
-    require(not closed, f"bundled examples with an unexpected owner or mode: {closed}")
+    def shut(member):
+        needed = 0o005 if member.isdir() else 0o004
+        return (member.uid, member.gid) != (65532, 65532) or member.mode & needed != needed or member.mode & 0o022
+
+    closed = sorted(name for name, member in work.items() if shut(member))
+    require(not closed, f"working directory entries with an unexpected owner or mode: {closed}")
 
     default = run()
     require(default.returncode == 0 and "Usage:" in default.stdout, "default command did not print help")
@@ -198,7 +204,8 @@ def main():
     nested = run("demo", options=["--init"])
     require(nested.returncode == 0 and "tini" not in nested.stderr.lower(), f"demo under --init: {nested.stderr}")
 
-    preview = run("workload", "run", "examples/workload.json")
+    # An unrelated user, as with `--user` and no mount, reads the bundled examples.
+    preview = run("workload", "run", "examples/workload.json", options=["--user", "12345:12345"])
     require(preview.returncode == 0, f"bundled workload preview: {preview.stderr}")
     plan = json.loads(preview.stdout)
     require(plan["executed"] is False and plan["passed"] is None and plan["planned_requests"] == 32,

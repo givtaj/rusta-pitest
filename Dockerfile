@@ -10,10 +10,11 @@ ARG RUNTIME_IMAGE=gcr.io/distroless/cc-debian13:nonroot
 
 FROM ${RUST_IMAGE} AS build
 
-# git lets build.rs record the source revision and python3 runs the notice
-# generator. tini becomes PID 1 so Ctrl-C and `docker stop` reach the CLI with
-# their normal meaning. rust-docs supplies the standard library license notice;
-# the rest of that component, about 900 MB of HTML, is removed again here.
+# git lets build.rs record the source revision and lets the build read the
+# committed examples; python3 runs the notice generator. tini becomes PID 1 so
+# Ctrl-C and `docker stop` reach the CLI with their normal meaning. rust-docs
+# supplies the standard library license notice; the rest of that component,
+# about 900 MB of HTML, is removed again here.
 RUN apt-get update \
     && apt-get install --yes --no-install-recommends git python3 tini \
     && rm -rf /var/lib/apt/lists/* \
@@ -27,17 +28,26 @@ ARG CARGO_BUILD_JOBS
 # a layer. build.rs records the Git revision when the context is a full
 # checkout (a .git directory); otherwise reports carry `git_revision: null`.
 #
+# The examples come first, so that a checkout Git cannot read stops the build
+# before the compile. When the binary records a revision they are the ones
+# committed in it, whatever the working tree holds. Without a revision they
+# are the files the context has under examples/. LICENSE and the inputs of the
+# notices are always read from the context as they are.
+#
 # tini keeps its Debian path and copyright file, and its package record goes
 # where the runtime base keeps its own, so image scanners can identify it.
-#
-# When the binary records a revision, the bundled examples are the ones
-# committed in it, whatever the working tree holds, and the build fails if Git
-# cannot read them. Without a revision they are the files the context has
-# under examples/.
 WORKDIR /src
 RUN --mount=type=bind,target=/src \
     --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     export CARGO_TARGET_DIR=/tmp/target \
+    && mkdir -p /out/work \
+    && if git rev-parse --verify --quiet HEAD >/dev/null 2>&1; then \
+           git -c core.autocrlf=false archive --output=/tmp/examples.tar HEAD examples \
+           && tar -x -f /tmp/examples.tar -C /out/work; \
+       else \
+           cp -R examples /out/work/; \
+       fi \
+    && chmod -R u=rwX,go=rX /out/work \
     && cargo build --locked --release \
     && python3 scripts/generate-notices.py --output-dir /tmp/notices \
     && python3 scripts/generate-notices.py --output-dir /tmp/notices --check --offline \
@@ -49,15 +59,8 @@ RUN --mount=type=bind,target=/src \
         /tmp/notices/RUST-STDLIB-LICENSE.html \
     && install -D -m 0755 /usr/bin/tini /out/usr/bin/tini \
     && install -D -m 0644 /usr/share/doc/tini/copyright /out/usr/share/doc/tini/copyright \
-    && mkdir -p /out/var/lib/dpkg/status.d /out/work \
+    && mkdir -p /out/var/lib/dpkg/status.d \
     && dpkg-query --status tini > /out/var/lib/dpkg/status.d/tini \
-    && if git rev-parse --verify --quiet HEAD >/dev/null 2>&1; then \
-           git archive --output=/tmp/examples.tar HEAD examples \
-           && tar -x -f /tmp/examples.tar -C /out/work; \
-       else \
-           cp -R examples /out/work/; \
-       fi \
-    && chmod -R u=rwX,go=rX /out/work \
     && rm -rf /tmp/target /tmp/notices /tmp/examples.tar
 
 FROM ${RUNTIME_IMAGE}
