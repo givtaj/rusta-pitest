@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `post --json` now checks the body with the same bounded JSON parser as
+  suites and contracts: at most 1 MiB, nesting at most 64 levels deep, a node
+  limit, and no duplicate object keys. A body outside those limits is refused
+  before any request is sent.
 - Add a `Dockerfile` that builds the CLI from source into a small non-root
   image for Linux x86_64 or arm64, with `tini` as the entrypoint so Ctrl-C and
   `docker stop` interrupt a run. CI builds the image and runs
