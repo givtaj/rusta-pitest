@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light" />
+    <meta name="theme-color" content="#f5f6ef" />
+    <meta
+      name="description"
+      content="Try a local HTTP check with rusta-pitest, inspect recorded workload results, and preview a plan before sending requests."
+    />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <meta name="referrer" content="no-referrer" />
+    <title>rusta-pitest · HTTP API checks</title>
+    <link rel="icon" href="icon.png" />
+    <link rel="stylesheet" href="style.css" />
+    <script defer src="viewer.js"></script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+    <header>
+      <div class="wrap mast">
+        <a class="brand" href="#main"
+          ><span class="mark" aria-hidden="true">›_</span>rusta-pitest</a
+        >
+        <nav aria-label="Site">
+          <a href="#report">Report viewer</a><a href="#quickstart">Quickstart</a
+          ><a class="repo" href="https://github.com/givtaj/rusta-pitest"
+            >GitHub</a
+          >
+        </nav>
+      </div>
+    </header>
+    <main id="main">
+      <div class="field">
+        <div class="wrap hero">
+          <section class="intro" aria-labelledby="outcome">
+            <p class="category">Rust CLI for HTTP API checks</p>
+            <h1 id="outcome">HTTP 200.<br /><em>Wrong tenant.</em></h1>
+            <p class="lead">
+              The sample API returned a valid response for a different account.
+              rusta-pitest caught it by checking the tenant IDs the reader was
+              supposed to see.
+            </p>
+            <div class="actions">
+              <a class="primary" href="#quickstart">Try it locally</a
+              ><a
+                class="plain"
+                href="https://github.com/givtaj/rusta-pitest/releases/tag/v0.1.0-alpha.11"
+                >Get alpha.11</a
+              >
+            </div>
+          </section>
+          <section id="report" class="inspector" aria-labelledby="report-title">
+            <div class="bar">
+              <span class="terminalmark" aria-hidden="true">›_</span>
+              <h2 id="report-title">Report viewer</h2>
+              <span class="bar-meta">RECORDED</span>
+            </div>
+            <div class="panel">
+              <fieldset class="switcher">
+                <legend class="sr">Select a recorded outcome</legend>
+                <label
+                  ><input
+                    type="radio"
+                    name="outcome"
+                    value="fail"
+                    checked
+                  /><span>Measured fail</span></label
+                >
+                <label
+                  ><input type="radio" name="outcome" value="pass" /><span
+                    >Measured pass</span
+                  ></label
+                >
+                <label
+                  ><input type="radio" name="outcome" value="preview" /><span
+                    >Preview</span
+                  ></label
+                >
+              </fieldset>
+              <div
+                id="result"
+                class="result"
+                data-mode="fail"
+                aria-live="polite"
+                aria-atomic="true"
+              >
+                <div class="verdict">
+                  <span class="verdict-icon" aria-hidden="true">×</span>
+                  <h3 id="verdict">Assertion failed</h3>
+                  <span class="exit" id="exit-code">exit 1</span>
+                </div>
+                <dl class="observations">
+                  <div>
+                    <dt id="first-label">HTTP response</dt>
+                    <dd id="first-value">200 OK</dd>
+                  </div>
+                  <div>
+                    <dt id="second-label">Response schema</dt>
+                    <dd id="second-value">Valid</dd>
+                  </div>
+                  <div class="highlight">
+                    <dt id="third-label">Tenant set</dt>
+                    <dd id="third-value">Mismatch</dd>
+                  </div>
+                </dl>
+                <p class="reason" id="reason">
+                  The returned tenant IDs differ from the reader’s expected set.
+                </p>
+              </div>
+              <div class="report-foot">
+                <span>workload · schema v2</span
+                ><a id="raw" href="reports/fail.json">View report JSON</a>
+              </div>
+            </div>
+          </section>
+        </div>
+      </div>
+      <div class="wrap caption">
+        <span class="rule"></span>
+        <p>
+          These three reports were recorded with alpha.9 on a synthetic localhost
+          API. Switching reports sends no requests.
+        </p>
+      </div>
+      <section
+        class="wrap guide"
+        id="quickstart"
+        aria-labelledby="start-heading"
+      >
+        <div class="guide-head">
+          <p class="category">First Signal quickstart</p>
+          <h2 id="start-heading">Preview a tenant check.</h2>
+          <p>
+            Download alpha.11 for
+            <a href="https://github.com/givtaj/rusta-pitest/releases/download/v0.1.0-alpha.11/rusta-pitest-v0.1.0-alpha.11-aarch64-apple-darwin.tar.gz">macOS on Apple Silicon</a>
+            or <a href="https://github.com/givtaj/rusta-pitest/releases/download/v0.1.0-alpha.11/rusta-pitest-v0.1.0-alpha.11-x86_64-unknown-linux-gnu.tar.gz">Linux x86_64</a>.
+            Verify the archive against <a href="https://github.com/givtaj/rusta-pitest/releases/download/v0.1.0-alpha.11/SHA256SUMS">SHA256SUMS</a>,
+            extract it, and run the command from its folder. The optional
+            <code>--report-check</code> flag selects the reader’s check in the bundled
+            plan. Preview sends zero requests and reads no fixture credentials.
+          </p>
+          <a
+            class="doclink"
+            href="https://github.com/givtaj/rusta-pitest/blob/6cc334f4d6fb64d65df62fb7f41f8dbe24a4d77a/README.md#install-the-alpha"
+            >Installation and checksum instructions</a
+          >
+        </div>
+        <div class="commands">
+          <div class="code-head">
+            <span>Shell</span
+            ><button id="copy" type="button">
+              Copy command</button
+            ><span id="copy-status" class="sr" role="status"></span>
+          </div>
+          <pre
+            class="command"
+          ><code id="command">./rusta-pitest workload run examples/actor-fixtures.json --report-check reader/read</code></pre>
+          <p class="readout">
+            <strong><code>check_verdict.verdict: preview</code></strong>
+            <span>·</span> 0 matches <span>·</span> 0 mismatches
+          </p>
+          <details>
+            <summary>Read the First Signal verdict</summary>
+            <p>The plan schedules one read. In preview, the selected
+              <code>reader/read</code> check has measured no response.
+              Without <code>--report-check</code>, the report omits <code>check_verdict</code>.
+              <a href="https://github.com/givtaj/rusta-pitest/blob/6cc334f4d6fb64d65df62fb7f41f8dbe24a4d77a/docs/releases/v0.1.0-alpha.11.md#try-it-on-loopback">Run the check on loopback</a>
+              to compare a matching and a mismatched tenant set.</p>
+          </details>
+          <details>
+            <summary>Try a passing and a failing HTTP check</summary>
+            <pre><code>./rusta-pitest demo</code></pre>
+            <p>PASS — GET /health returned 200 (expected 200). The command starts a
+              temporary loopback server, sends one request, and exits with code 0.</p>
+            <pre><code>./rusta-pitest demo --expect-status 204</code></pre>
+            <p>FAIL — GET /health returned 200 (expected 204). The command exits
+              with code 1. Add <code>--output FILE</code> to save either result.</p>
+          </details>
+          <details>
+            <summary>Preview a workload without sending requests</summary>
+            <pre><code>./rusta-pitest workload run examples/workload.json</code></pre>
+            <p>The bundled plan has 1 setup step and 32 planned requests.
+              Preview sends 0 requests and reads no credentials.
+              The report shows <code>executed: false</code> and <code>passed: null</code>.</p>
+          </details>
+          <details>
+            <summary>Preview First Signal from source</summary>
+            <p>
+              Run the same preview from the <a href="https://github.com/givtaj/rusta-pitest/tree/6cc334f4d6fb64d65df62fb7f41f8dbe24a4d77a">alpha.11 source checkout</a>
+              with a stable Rust toolchain.
+            </p>
+            <pre><code>cargo run --locked -- workload run examples/actor-fixtures.json --report-check reader/read</code></pre>
+          </details>
+        </div>
+      </section>
+      <section class="guides">
+        <div class="wrap">
+          <h2>Developer guides</h2>
+          <ul class="resource-list">
+            <li>
+              <a
+                href="https://github.com/givtaj/rusta-pitest/blob/6cc334f4d6fb64d65df62fb7f41f8dbe24a4d77a/README.md#check-your-own-api"
+                >Check your own API</a
+              >
+              <p>Check a GET response or use the wizard for a custom POST.
+                Press Enter to cancel the POST, or type <code>y</code> or
+                <code>yes</code> to send it.</p>
+            </li>
+            <li>
+              <a
+                href="https://github.com/givtaj/rusta-pitest/blob/6cc334f4d6fb64d65df62fb7f41f8dbe24a4d77a/docs/workloads.md#private-actor-fixtures"
+                >Reproduce the tenant check</a
+              >
+              <p>
+                Run the documented localhost fixture with two synthetic
+                identities.
+              </p>
+            </li>
+            <li>
+              <a
+                href="https://github.com/givtaj/rusta-pitest/blob/6cc334f4d6fb64d65df62fb7f41f8dbe24a4d77a/docs/json-reports.md"
+                >Read a JSON report</a
+              >
+              <p>
+                Identify the report kind and schema version before evaluating
+                results.
+              </p>
+            </li>
+          </ul>
+        </div>
+      </section>
+    </main>
+    <footer>
+      <div class="wrap">
+        <span class="foot-brand">rusta-pitest</span><span>Apache 2.0</span
+        ><a
+          href="https://github.com/givtaj/rusta-pitest/blob/6cc334f4d6fb64d65df62fb7f41f8dbe24a4d77a/CONTRIBUTING.md"
+          >Contribute</a
+        ><a
+          href="https://github.com/givtaj/rusta-pitest/releases/tag/v0.1.0-alpha.11"
+          >Release notes</a
+        >
+      </div>
+    </footer>
+  </body>
+</html>

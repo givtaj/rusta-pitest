@@ -1,0 +1,200 @@
+{
+  "counts": {
+    "cancelled": 0,
+    "complete_http_responses": 1,
+    "completed": 1,
+    "failed": 1,
+    "in_flight": 0,
+    "offered": 1,
+    "passed": 0,
+    "reasons": {
+      "response_field_mismatch": 1
+    },
+    "started": 1,
+    "unsent": 0
+  },
+  "elapsed_secs": 1.002330292,
+  "evidence": {
+    "byte_scope": "compact_records_plus_one_delimiter_each_excluding_report_envelope",
+    "captured_records": 1,
+    "complete": true,
+    "dropped_records": 0,
+    "enabled": true,
+    "encoded_records_bytes": 271,
+    "max_bytes": 2097152,
+    "max_records": 10000,
+    "records": [
+      {
+        "actor": "reader",
+        "completed_ms": 1.192333,
+        "group": "reads",
+        "operation": "read",
+        "outcome": "failed",
+        "phase": "check",
+        "reason": "response_field_mismatch",
+        "replay_of": null,
+        "request_id": "request-1",
+        "scheduled_ms": 0.0,
+        "sequence_id": null,
+        "started_ms": 0.04575,
+        "status": 200,
+        "step": 0
+      }
+    ],
+    "retention": "prefix_until_first_limit"
+  },
+  "executed": true,
+  "interrupted": false,
+  "kind": "workload",
+  "measurement": {
+    "clock": "monotonic_offsets_from_wall_anchor",
+    "completed_definition": "terminal_attempts_excluding_cancelled",
+    "drain_timeout_ms": 5000,
+    "environment_proxies": false,
+    "error_rate_denominator": "completed",
+    "group_capacity": "reserved_no_borrowing",
+    "http_response_count_definition": "fully_consumed_response_bodies",
+    "late_policy": "skip_expired_no_catch_up",
+    "latency_scope": "full_response_and_assertions_or_failure",
+    "load_model": "fixed_arrival",
+    "max_in_flight": 16,
+    "max_start_lag_ms": 20,
+    "redirects": false,
+    "retries": false,
+    "sequence_child_schedule": "sequence_offer_including_dependency_wait",
+    "timeout_ms": 5000,
+    "unsent_rate_denominator": "offered"
+  },
+  "metrics": {
+    "counts": {
+      "cancelled": 0,
+      "complete_http_responses": 1,
+      "completed": 1,
+      "failed": 1,
+      "in_flight": 0,
+      "offered": 1,
+      "passed": 0,
+      "reasons": {
+        "response_field_mismatch": 1
+      },
+      "started": 1,
+      "unsent": 0
+    },
+    "latency": {
+      "max_ms": 1.146,
+      "p50_ms": 1.146,
+      "p95_ms": 1.146,
+      "p99_ms": 1.146,
+      "samples": 1
+    },
+    "scheduled_to_terminal": {
+      "max_ms": 1.192,
+      "p50_ms": 1.192,
+      "p95_ms": 1.192,
+      "p99_ms": 1.192,
+      "samples": 1
+    },
+    "start_lag": {
+      "max_ms": 0.045,
+      "p50_ms": 0.045,
+      "p95_ms": 0.045,
+      "p99_ms": 0.045,
+      "samples": 1
+    }
+  },
+  "mode": "execute",
+  "passed": false,
+  "phases": [
+    {
+      "duration_ms": 1000,
+      "name": "check",
+      "rates": {
+        "reads": 1
+      }
+    }
+  ],
+  "rates": {
+    "arrival_window_secs": 1.0,
+    "completed_denominator": "elapsed_including_drain",
+    "completed_per_sec": 0.9976751256361313,
+    "offered_and_started_denominator": "planned_arrival_window",
+    "offered_per_sec": 1.0,
+    "started_per_sec": 1.0
+  },
+  "run_id": "run-1796299033208-48686",
+  "runner": {
+    "build_profile": "release",
+    "git_revision": "01de3eb65d7d5e62501b6af7f62516a3e2bd849f",
+    "name": "rusta-pitest",
+    "rustc_version": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+    "source_dirty": false,
+    "target": "aarch64-apple-darwin",
+    "version": "0.1.0-alpha.9"
+  },
+  "schema_version": 2,
+  "sequence_counts": {
+    "cancelled": 0,
+    "complete_http_responses": 0,
+    "completed": 0,
+    "failed": 0,
+    "in_flight": 0,
+    "offered": 0,
+    "passed": 0,
+    "reasons": {},
+    "started": 0,
+    "unsent": 0
+  },
+  "series": [
+    {
+      "group": "reads",
+      "metrics": {
+        "counts": {
+          "cancelled": 0,
+          "complete_http_responses": 1,
+          "completed": 1,
+          "failed": 1,
+          "in_flight": 0,
+          "offered": 1,
+          "passed": 0,
+          "reasons": {
+            "response_field_mismatch": 1
+          },
+          "started": 1,
+          "unsent": 0
+        },
+        "latency": {
+          "max_ms": 1.146,
+          "p50_ms": 1.146,
+          "p95_ms": 1.146,
+          "p99_ms": 1.146,
+          "samples": 1
+        },
+        "scheduled_to_terminal": {
+          "max_ms": 1.192,
+          "p50_ms": 1.192,
+          "p95_ms": 1.192,
+          "p99_ms": 1.192,
+          "samples": 1
+        },
+        "start_lag": {
+          "max_ms": 0.045,
+          "p50_ms": 0.045,
+          "p95_ms": 0.045,
+          "p99_ms": 0.045,
+          "samples": 1
+        }
+      },
+      "phase": "check",
+      "request": "read"
+    }
+  ],
+  "setup": {
+    "measured": false,
+    "planned": 0,
+    "results": []
+  },
+  "setup_failed": false,
+  "thresholds": [],
+  "wall_anchor_unix_ms": 1796299033208,
+  "workload_version": 1
+}

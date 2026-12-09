@@ -1,0 +1,44 @@
+{
+  "executed": false,
+  "groups": [
+    {
+      "arrival_unit": "request",
+      "id": "reads",
+      "reserved_capacity": 1
+    }
+  ],
+  "kind": "workload",
+  "missing_operations": [
+    "read"
+  ],
+  "mode": "preview",
+  "passed": null,
+  "phases": [
+    {
+      "duration_ms": 1000,
+      "name": "check",
+      "rates": {
+        "reads": 1
+      }
+    }
+  ],
+  "planned_requests": 1,
+  "ready": false,
+  "required_operations": [
+    "read"
+  ],
+  "requires_write_opt_in": false,
+  "runner": {
+    "build_profile": "release",
+    "git_revision": "01de3eb65d7d5e62501b6af7f62516a3e2bd849f",
+    "name": "rusta-pitest",
+    "rustc_version": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+    "source_dirty": false,
+    "target": "aarch64-apple-darwin",
+    "version": "0.1.0-alpha.9"
+  },
+  "runtime_secrets_loaded": false,
+  "schema_version": 2,
+  "setup_steps": 0,
+  "workload_version": 1
+}
