@@ -1,17 +1,7 @@
 # Run rusta-pitest in Docker
 
-The `Dockerfile` at the root of the repository builds the CLI from source and
-packages it on a small glibc base image. Rust is not required on your machine.
-The build needs BuildKit, the default builder in Docker Desktop and in Docker
-Engine 23.0 or later with the Buildx plugin. If the build stops with
-`the --mount option requires BuildKit`, install that plugin.
-
-You can pull a published image or build your own. A build downloads the Rust
-build image and compiles the CLI. The first one takes a few minutes, needs
-about 2.5 GB of free disk while it runs and keeps about 1.7 GB afterwards.
-Later builds reuse the downloaded images and crates, but any new commit, and
-any other change to `.git` or to a file the build reads, compiles the CLI
-again.
+A published image runs the CLI without Rust, a download or a build. You can
+also [build the image yourself](#build-your-own-image).
 
 ## Use the published image
 
@@ -26,7 +16,7 @@ docker run --rm ghcr.io/givtaj/rusta-pitest:main demo
 
 | Tag | What it is |
 | --- | --- |
-| `main` | The development branch as of the last publication |
+| `main` | The development branch as of the last publication, which a maintainer starts by hand |
 | `sha-` and 12 characters | One published commit of `main`; it does not move |
 | a version, such as `0.1.0-alpha.12` | That release tag; it is never replaced |
 | `latest` | The newest published version |
@@ -45,20 +35,7 @@ docker pull ghcr.io/givtaj/rusta-pitest:main
 docker tag ghcr.io/givtaj/rusta-pitest:main rusta-pitest
 ```
 
-If the pull is refused or the tag is missing, no image has been published for
-it yet: build the image instead.
-
-## Build the image and run the demo
-
-Build directly from GitHub, without cloning.
-
-```sh
-docker build -t rusta-pitest https://github.com/givtaj/rusta-pitest.git#main
-```
-
-`main` is the development branch. To build a release instead, put its tag
-after the `#`; release tags after `v0.1.0-alpha.11` include the `Dockerfile`.
-From a clone of this repository, run `docker build -t rusta-pitest .` instead.
+## Run the demo
 
 Run the local HTTP demo. It starts a temporary server inside the container,
 sends one `GET /health`, and needs no network.
@@ -76,6 +53,11 @@ PASS — GET /health returned 200 (expected 200)
 `docker run --rm rusta-pitest demo --expect-status 204` prints `FAIL` and
 exits with code `1`. `docker run` returns the CLI's exit code, so the image
 works as a pass/fail step in scripts and CI.
+
+Keep `--rm` in every command. A run is one check that ends, and without
+`--rm` Docker keeps a stopped container for each one, under a new random name
+every time. The Run button in Docker Desktop does the same and adds one more
+on each click. `docker container prune` removes stopped containers.
 
 Arguments after the image name are the same as for the installed
 `rusta-pitest`. Without arguments the image prints `--help`. The image holds
@@ -229,7 +211,7 @@ services:
       retries: 15
 
   check:
-    build: https://github.com/givtaj/rusta-pitest.git#main
+    image: ghcr.io/givtaj/rusta-pitest:main
     command: ["get", "http://api:8000/health", "--expect-status", "200"]
     depends_on:
       api:
@@ -241,6 +223,29 @@ stops the API afterwards. The health check shown needs `curl` inside your API
 image; use whatever probe your image has. For a workload or a `--rate` run,
 give the `check` service `stop_grace_period: 60s`, so that
 [stopping it](#stop-a-run) leaves time for the report.
+
+## Build your own image
+
+The `Dockerfile` at the root of the repository builds the CLI from source and
+packages it on a small glibc base image. Build directly from GitHub, without
+cloning.
+
+```sh
+docker build -t rusta-pitest https://github.com/givtaj/rusta-pitest.git#main
+```
+
+`main` is the development branch. To build a release instead, put its tag
+after the `#`; release tags after `v0.1.0-alpha.11` include the `Dockerfile`.
+From a clone of this repository, run `docker build -t rusta-pitest .` instead.
+
+The build needs BuildKit, the default builder in Docker Desktop and in Docker
+Engine 23.0 or later with the Buildx plugin. If the build stops with
+`the --mount option requires BuildKit`, install that plugin. The first build
+downloads the Rust build image and compiles the CLI. It takes a few minutes,
+needs about 2.5 GB of free disk while it runs and keeps about 1.7 GB
+afterwards. Later builds reuse the downloaded images and crates, but any new
+commit, and any other change to `.git` or to a file the build reads, compiles
+the CLI again.
 
 ## What the image contains
 
