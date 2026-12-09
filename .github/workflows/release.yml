@@ -76,7 +76,10 @@ jobs:
               print(f'RELEASE_VERSION={version}', file=env)
           PY
 
+      # On a pull request CI already runs these on the same commit; a tag build
+      # stays self-contained.
       - name: Check formatting, lints and tests
+        if: github.event_name != 'pull_request'
         run: |
           cargo fmt --check
           cargo clippy --locked --all-targets -- -D warnings
