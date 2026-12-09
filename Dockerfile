@@ -28,10 +28,12 @@ ARG CARGO_BUILD_JOBS
 # checkout (a .git directory); otherwise reports carry `git_revision: null`.
 #
 # tini keeps its Debian path and copyright file, and its package record goes
-# where the runtime base keeps its own, so image scanners can identify it. In
-# a full checkout the bundled examples are the committed ones, matching the
-# revision the binary records. Without Git metadata they are whatever files
-# the context has under examples/.
+# where the runtime base keeps its own, so image scanners can identify it.
+#
+# When the binary records a revision, the bundled examples are the ones
+# committed in it, whatever the working tree holds, and the build fails if Git
+# cannot read them. Without a revision they are the files the context has
+# under examples/.
 WORKDIR /src
 RUN --mount=type=bind,target=/src \
     --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
@@ -49,8 +51,9 @@ RUN --mount=type=bind,target=/src \
     && install -D -m 0644 /usr/share/doc/tini/copyright /out/usr/share/doc/tini/copyright \
     && mkdir -p /out/var/lib/dpkg/status.d /out/work \
     && dpkg-query --status tini > /out/var/lib/dpkg/status.d/tini \
-    && if git archive --output=/tmp/examples.tar HEAD examples 2>/dev/null; then \
-           tar -x -f /tmp/examples.tar -C /out/work; \
+    && if git rev-parse --verify --quiet HEAD >/dev/null 2>&1; then \
+           git archive --output=/tmp/examples.tar HEAD examples \
+           && tar -x -f /tmp/examples.tar -C /out/work; \
        else \
            cp -R examples /out/work/; \
        fi \

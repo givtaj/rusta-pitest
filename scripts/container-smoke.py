@@ -114,24 +114,28 @@ def host_loopback():
     return [], "host.docker.internal"
 
 
-def committed_examples():
-    """Return the examples an image build takes: those of the commit, or those on disk without Git."""
-    def git(*args, text):
+def expected_examples():
+    """Return where an image build takes this checkout's examples from, and the files.
+
+    The build reads them from the commit when the checkout holds its own Git
+    folder, and from disk otherwise: the builder cannot use the Git data of a
+    linked worktree or a submodule, and a source archive has none.
+    """
+    def git(*args, text=True):
         return subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, text=text)
 
     try:
-        # Ask Git only when this checkout is the repository, not a folder inside another one.
-        prefix = git("rev-parse", "--show-prefix", text=True)
-        if prefix.returncode == 0 and not prefix.stdout.strip():
+        if (ROOT / ".git").is_dir() and git("rev-parse", "--verify", "--quiet", "HEAD").returncode == 0:
             archive = git("archive", "HEAD", "examples", text=False)
-            if archive.returncode == 0:
-                with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tree:
-                    return {member.name: tree.extractfile(member).read()
-                            for member in tree.getmembers() if member.isfile()}
+            require(archive.returncode == 0, f"git archive: {archive.stderr.decode(errors='replace').strip()}")
+            with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tree:
+                return "the commit", {member.name: tree.extractfile(member).read()
+                                      for member in tree.getmembers() if member.isfile()}
     except OSError:
         pass
-    return {path.relative_to(ROOT).as_posix(): path.read_bytes()
-            for path in (ROOT / "examples").rglob("*") if path.is_file() and path.name != ".DS_Store"}
+    return "the files on disk", {path.relative_to(ROOT).as_posix(): path.read_bytes()
+                                 for path in (ROOT / "examples").rglob("*")
+                                 if path.is_file() and path.name != ".DS_Store"}
 
 
 def main():
@@ -164,19 +168,22 @@ def main():
     with tarfile.open(fileobj=io.BytesIO(exported.stdout)) as filesystem:
         members = {(member.name[2:] if member.name.startswith("./") else member.name): member
                    for member in filesystem.getmembers()}
-        bundled = {name[len("work/"):]: filesystem.extractfile(member).read()
-                   for name, member in members.items() if member.isfile() and name.startswith("work/")}
+        work = {name[len("work/"):]: member for name, member in members.items() if name.startswith("work/")}
+        bundled = {name: filesystem.extractfile(member).read() for name, member in work.items() if member.isfile()}
     files = {name for name, member in members.items() if member.isfile()}
     require(REQUIRED_FILES <= files, f"missing files: {sorted(REQUIRED_FILES - files)}")
     shells = sorted(name for name in members if name.rsplit("/", 1)[-1] in SHELLS)
     require(not shells, f"runtime unexpectedly has a shell: {shells}")
-    # The working directory holds the committed examples and nothing else.
-    examples = committed_examples()
+    # The working directory holds this checkout's example files, readable by any user.
+    origin, examples = expected_examples()
     require(bundled.keys() == examples.keys(),
-            f"bundled examples: missing {sorted(examples.keys() - bundled.keys())}, "
+            f"bundled examples compared with {origin}: missing {sorted(examples.keys() - bundled.keys())}, "
             f"unexpected {sorted(bundled.keys() - examples.keys())}")
     changed = sorted(name for name in examples if bundled[name] != examples[name])
-    require(not changed, f"bundled examples differ from this checkout: {changed}")
+    require(not changed, f"bundled examples differ from {origin}: {changed}")
+    closed = sorted(name for name, member in work.items()
+                    if (member.uid, member.gid) != (65532, 65532) or not member.mode & 0o004 or member.mode & 0o022)
+    require(not closed, f"bundled examples with an unexpected owner or mode: {closed}")
 
     default = run()
     require(default.returncode == 0 and "Usage:" in default.stdout, "default command did not print help")
@@ -260,7 +267,14 @@ if __name__ == "__main__":
         main()
     finally:
         if STARTED:
+            # Let the removal finish even if another signal arrives.
+            for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+                signal.signal(number, signal.SIG_IGN)
             try:
-                subprocess.run(["docker", "rm", "--force", *STARTED], capture_output=True, timeout=60)
-            except (OSError, subprocess.TimeoutExpired):
-                print(f"could not remove containers: {' '.join(STARTED)}", file=sys.stderr)
+                removal = subprocess.run(["docker", "rm", "--force", *STARTED],
+                                         capture_output=True, text=True, timeout=60)
+                problem = removal.returncode and (removal.stderr.strip() or f"exit code {removal.returncode}")
+            except (OSError, subprocess.TimeoutExpired) as error:
+                problem = error
+            if problem:
+                print(f"could not remove containers {' '.join(STARTED)}: {problem}", file=sys.stderr)

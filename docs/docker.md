@@ -10,7 +10,8 @@ No image is published to a registry yet, so you build it locally. The first
 build downloads the Rust build image and compiles the CLI. It takes a few
 minutes, needs about 2.5 GB of free disk while it runs and keeps about 1.7 GB
 afterwards. Later builds reuse the downloaded images and crates, but any new
-commit or any change to a file the build reads compiles the CLI again.
+commit, and any other change to `.git` or to a file the build reads, compiles
+the CLI again.
 
 ## Build the image and run the demo
 
@@ -95,33 +96,44 @@ its report, marked interrupted
 ([scheduling and bounds](workloads.md#scheduling-and-bounds)). Any other run
 ends at once.
 
-`docker stop` puts a deadline on that wait. When its timeout ends, Docker
-kills the container: the run exits with code `137` and writes no report. Do
-not rely on the default timeout. Docker documents 10 seconds, the Docker
-daemon can be configured with another value, and a Docker Desktop install
-tested for this page allowed about 3 seconds. The wait lasts at most the
-plan's `drain_timeout_ms`, or `--timeout-ms` for a `--rate` run, both 5
-seconds by default; a capacity sweep waits its `timeout_ms` plus one second.
-Set a stop timeout a few seconds longer than that wait, because a timeout
-equal to it still kills the run before the report is written. Set it when you
-start the run or when you stop it; either is enough.
+`docker stop` puts a deadline on that wait and on writing the report. When
+its timeout ends, Docker kills the container: the run exits with code `137`
+and leaves no report. Do not rely on the default timeout. Docker documents 10
+seconds, the Docker daemon can be configured with another value, and a Docker
+Desktop install tested for this page allowed about 3 seconds.
+
+The stop timeout has to cover two things. The wait lasts at most the plan's
+`drain_timeout_ms`, or `--timeout-ms` for a `--rate` run, both 5 seconds by
+default; a capacity sweep waits its `timeout_ms` plus one second. Writing the
+report comes after the wait, and into a folder mounted from Docker Desktop it
+can take many seconds more ([limits](#limits)). Set a generous timeout such
+as 60 seconds; it costs nothing when the run ends sooner.
+
+Give the run a name and a stop timeout when you start it:
 
 ```sh
-# When you start the run:
-docker run --rm --name check --stop-timeout 30 rusta-pitest get http://host.docker.internal:8000/ --rate 20 --duration-secs 60
-# Or when you stop it, from another terminal:
-docker stop -t 30 check
+docker run --rm --name check --stop-timeout 60 rusta-pitest get http://host.docker.internal:8000/ --rate 20 --duration-secs 60
 ```
 
-In Compose, set `stop_grace_period: 30s` on the service. Signals other than an
+Or pass the timeout when you stop the run, from a second terminal. `docker ps`
+shows the name of a run that you did not name yourself.
+
+```sh
+docker stop -t 60 check
+```
+
+In Compose, set `stop_grace_period: 60s` on the service. Signals other than an
 interrupt end a run at once without a report. That includes SIGTERM, which
 `docker kill -s TERM` and `timeout` send by default; use `docker kill -s INT`
 or `timeout -s INT`.
 
-A run with `--output` that is killed or ends at once leaves an empty
-`.rusta-pitest-*.tmp` file in the mounted folder. Delete it. In a container
-these names repeat, and `--output` starts to fail once 32 of them have piled
-up in a folder.
+A run with `--output` that Docker kills, or that a signal ends before it
+writes its report, leaves a `.rusta-pitest-*.tmp` file next to where the
+report would have been. The file is empty or holds the start of a report; it
+is never a usable one. Delete it once no run is writing to that folder: a run
+in progress keeps such a file there until it finishes. In a container these
+names nearly always repeat from run to run, so once 32 of them have piled up
+in a folder, `--output` fails with `could not create a temporary report`.
 
 ## Save reports and read your own files
 
@@ -175,7 +187,7 @@ services:
 `docker compose up --exit-code-from check` exits with the check's result and
 stops the API afterwards. The health check shown needs `curl` inside your API
 image; use whatever probe your image has. For a workload or a `--rate` run,
-give the `check` service `stop_grace_period: 30s`, so that
+give the `check` service `stop_grace_period: 60s`, so that
 [stopping it](#stop-a-run) leaves time for the report.
 
 ## What the image contains
@@ -203,7 +215,9 @@ worktree or a submodule reports `git_revision: null`; for a Git URL, add
 `--build-arg BUILDKIT_CONTEXT_KEEP_GIT_DIR=1` to record the revision.
 `runner.target` is `x86_64-unknown-linux-gnu` or `aarch64-unknown-linux-gnu`.
 The examples in the image are those of the recorded revision. A build without
-a revision takes every file it finds under `examples/`.
+a revision takes every file it finds under `examples/`. A clone that borrows
+its objects from another repository, made with `git clone --shared` or
+`--reference`, does not build: Git in the builder cannot read them.
 
 Useful build arguments:
 
@@ -231,5 +245,9 @@ ones, or pass an image with its digest to pin one.
   your machine through it. Latency and throughput measured this way include
   that overhead. For numbers you intend to compare or publish, run the native
   binary, or run the container on Linux next to the service.
+- Saving a report to a folder mounted from Docker Desktop is slow. In a test
+  for this page a report at the default evidence limits, about 3 MB, took
+  about 15 seconds to save there, and under a second inside the container.
+  The run has not hung, and [a stop](#stop-a-run) has to allow for it.
 - Running an x86_64 image on an arm64 machine through emulation is slow enough
   to limit the load generator. Build the image on the machine that runs it.
