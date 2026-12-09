@@ -20,6 +20,7 @@ import time
 HARDENING = ["--pull=never", "--network", "none", "--read-only", "--cap-drop=ALL",
              "--security-opt=no-new-privileges"]
 BINARY = "/usr/local/bin/rusta-pitest"
+ENTRYPOINT = ["/usr/local/bin/tini", "-s", "--", BINARY]
 REQUIRED_FILES = {
     "usr/local/bin/rusta-pitest",
     "usr/local/bin/tini",
@@ -31,6 +32,7 @@ REQUIRED_FILES = {
     "etc/ssl/certs/ca-certificates.crt",
     "work/examples/workload.json",
 }
+SHELLS = {"sh", "bash", "dash", "ash", "busybox"}
 
 
 def require(condition, message):
@@ -46,6 +48,17 @@ def checked(*args, timeout=120):
     result = docker(*args, timeout=timeout)
     require(result.returncode == 0, f"docker {' '.join(args[:2])}: {result.stderr.strip()}")
     return result.stdout.strip()
+
+
+def stop(container):
+    """Stop a detached container; return the seconds it took and its exit code."""
+    try:
+        started = time.monotonic()
+        checked("stop", "-t", "20", container)
+        seconds = time.monotonic() - started
+        return seconds, json.loads(checked("inspect", container))[0]["State"]["ExitCode"]
+    finally:
+        docker("rm", "--force", container)
 
 
 def main():
@@ -67,7 +80,7 @@ def main():
 
     config = json.loads(checked("image", "inspect", image))[0]["Config"]
     require(config["User"] == "65532:65532", f"image user is {config['User']!r}")
-    require(config["Entrypoint"] == ["/usr/local/bin/tini", "--", BINARY], "unexpected entrypoint")
+    require(config["Entrypoint"] == ENTRYPOINT, f"entrypoint is {config['Entrypoint']!r}")
     require(config["Cmd"] == ["--help"] and config["WorkingDir"] == "/work", "unexpected command or workdir")
     require(config.get("StopSignal") == "SIGINT", "stop signal is not SIGINT")
 
@@ -78,9 +91,12 @@ def main():
     finally:
         checked("rm", container)
     with tarfile.open(fileobj=io.BytesIO(exported.stdout)) as filesystem:
-        files = {member.name for member in filesystem.getmembers() if member.isfile()}
+        members = {(member.name[2:] if member.name.startswith("./") else member.name): member
+                   for member in filesystem.getmembers()}
+    files = {name for name, member in members.items() if member.isfile()}
     require(REQUIRED_FILES <= files, f"missing files: {sorted(REQUIRED_FILES - files)}")
-    require(not any(name.endswith(("/sh", "/bash")) for name in files), "runtime unexpectedly has a shell")
+    shells = sorted(name for name in members if name.rsplit("/", 1)[-1] in SHELLS)
+    require(not shells, f"runtime unexpectedly has a shell: {shells}")
 
     default = run()
     require(default.returncode == 0 and "Usage:" in default.stdout, "default command did not print help")
@@ -91,6 +107,9 @@ def main():
     require(passing.returncode == 0 and passing.stdout.startswith("PASS"), f"demo: {passing.stdout}{passing.stderr}")
     failing = run("demo", "--expect-status", "204")
     require(failing.returncode == 1 and failing.stdout.startswith("FAIL"), "demo mismatch did not exit 1")
+    # Under Docker's own init the bundled tini is not PID 1 and must stay quiet.
+    nested = run("demo", options=["--init"])
+    require(nested.returncode == 0 and "tini" not in nested.stderr.lower(), f"demo under --init: {nested.stderr}")
 
     preview = run("workload", "run", "examples/workload.json")
     require(preview.returncode == 0, f"bundled workload preview: {preview.stderr}")
@@ -118,18 +137,24 @@ def main():
         require(again.returncode != 0 and hashlib.sha256(path.read_bytes()).hexdigest() == before,
                 "an existing report was not preserved")
 
-    # Port 9 on the container's own loopback refuses connections. The timed run
-    # would last 30 seconds; a stop must end it promptly through tini.
-    container = checked("run", "--detach", *HARDENING, image, "get", "http://127.0.0.1:9/", "--duration-secs", "30")
-    try:
-        time.sleep(1)
-        started = time.monotonic()
-        checked("stop", "--time", "20", container)
-        seconds = time.monotonic() - started
-        state = json.loads(checked("inspect", container))[0]["State"]
-    finally:
-        docker("rm", "--force", container)
-    require(seconds < 5 and state["ExitCode"] == 130, f"stop took {seconds:.1f}s, exit {state['ExitCode']}")
+        # A stop is an interrupt. An open-loop run handles it: it cancels the
+        # remaining offers and still writes its report. Port 9 on the
+        # container's own loopback refuses connections, so each request fails.
+        container = checked("run", "--detach", *HARDENING, *mount, image, "get", "http://127.0.0.1:9/",
+                            "--rate", "1", "--duration-secs", "30", "--output", "interrupted.json")
+        time.sleep(2)
+        seconds, exit_code = stop(container)
+        interrupted = Path(folder) / "interrupted.json"
+        require(seconds < 10 and exit_code == 1, f"interrupted run: stop took {seconds:.1f}s, exit {exit_code}")
+        require(interrupted.is_file() and json.loads(interrupted.read_text())["interrupted"] is True,
+                "an interrupted run did not save its report")
+
+    # The wizard waits on stdin and installs no signal handler. As PID 1 it
+    # would ignore the stop until Docker kills it; behind tini it ends at once.
+    container = checked("run", "--detach", "--interactive", *HARDENING, image, "wizard")
+    time.sleep(1)
+    seconds, exit_code = stop(container)
+    require(seconds < 10 and exit_code == 130, f"waiting wizard: stop took {seconds:.1f}s, exit {exit_code}")
 
     print(f"Container smoke passed for {image}: rusta-pitest {version} "
           f"{runner['target']} revision={runner['git_revision']}")

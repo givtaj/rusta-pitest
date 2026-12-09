@@ -1,12 +1,13 @@
 # Run rusta-pitest in Docker
 
-The repository's [Dockerfile](../Dockerfile) builds the CLI from source and
-packages it on a small glibc base image. You need Docker with BuildKit, the
-default builder in current Docker Engine and Docker Desktop. Rust is not
-required on your machine.
+The `Dockerfile` at the root of the repository builds the CLI from source and
+packages it on a small glibc base image. You need Docker Engine 23.0 or later,
+or a current Docker Desktop: the build uses BuildKit, their default builder.
+Rust is not required on your machine.
 
-No image is published to a registry yet. Build it locally; the first build
-compiles the CLI and takes a few minutes.
+No image is published to a registry yet, so you build it locally. The first
+build downloads the Rust build image (about 1 GB on disk), compiles the CLI and
+takes a few minutes. Later builds reuse those layers.
 
 ## Build the image and run the demo
 
@@ -16,7 +17,10 @@ Build directly from GitHub, without cloning.
 docker build -t rusta-pitest https://github.com/givtaj/rusta-pitest.git#main
 ```
 
-From a clone of this repository, run `docker build -t rusta-pitest .` instead.
+`main` is the development branch. The `Dockerfile` was added after
+`v0.1.0-alpha.11`, so no release tag has it yet; once one does, put that tag
+after the `#` to build a released version. From a clone of this repository,
+run `docker build -t rusta-pitest .` instead.
 
 Run the local HTTP demo. It starts a temporary server inside the container,
 sends one `GET /health`, and needs no network.
@@ -62,10 +66,18 @@ A service that listens only on your machine's loopback address is reachable
 through `host.docker.internal` on Docker Desktop and through `--network host`
 on Linux.
 
-For interactive use, add `-it`. The wizard needs it:
-`docker run --rm -it rusta-pitest wizard`. Ctrl-C and `docker stop` reach the
-CLI as an interrupt, so a workload run drains and reports as it does outside
-Docker.
+## Use the wizard and stop a run
+
+The wizard reads your answers from the terminal, so run it with `-it`:
+`docker run --rm -it rusta-pitest wizard`.
+
+Ctrl-C and `docker stop` interrupt a run as Ctrl-C does outside Docker. A
+workload, a capacity sweep or a `--rate` run stops offering requests, drains
+and still writes its report, marked interrupted
+([scheduling and bounds](workloads.md#scheduling-and-bounds)). `docker stop`
+kills the container 10 seconds after the interrupt. That covers the default
+5-second drain; with a longer `drain_timeout_ms` or `--timeout-ms`, allow more
+time, for example `docker stop -t 30 NAME`.
 
 ## Save reports and read your own files
 
@@ -110,7 +122,8 @@ services:
 ```
 
 `docker compose up --exit-code-from check` exits with the check's result and
-stops the API afterwards.
+stops the API afterwards. The health check shown needs `curl` inside your API
+image; use whatever probe your image has.
 
 ## What the image contains
 
@@ -118,7 +131,7 @@ stops the API afterwards.
   for the build machine's architecture. Docker on Apple silicon and on arm64
   Linux produces a native arm64 image; x86_64 hosts produce amd64.
 - [tini](https://github.com/krallin/tini) as the entrypoint, to forward
-  signals to the CLI.
+  signals to the CLI. You do not need `docker run --init`.
 - CA certificates for HTTPS, the bundled examples in `/work/examples`, and the
   project license with third-party notices in `/usr/share/doc/rusta-pitest`.
 - No shell and no package manager. The process runs as the unprivileged user
@@ -137,14 +150,15 @@ Useful build arguments:
 | --- | --- |
 | `CARGO_BUILD_JOBS` | Limit parallel compiler jobs, for example `4` on a shared machine |
 | `RUST_IMAGE`, `RUNTIME_IMAGE` | Replace or pin the build and runtime base images |
-| `VERSION`, `REVISION` | Fill the `org.opencontainers.image.version` and `.revision` labels |
 
 ## Limits
 
-- The image is built and smoke-tested in CI on Linux x86_64 for every change.
-  The arm64 build is checked by hand on Docker Desktop for Apple silicon. It
-  is not one of the [supported release platforms](release-policy.md#supported-release-scope),
-  and release archives remain the reference artifacts.
+- CI builds the image and runs `scripts/container-smoke.py` against it on
+  Linux x86_64 for every change. The arm64 build is checked by hand on Docker
+  Desktop for Apple silicon.
+- The image is not a release artifact. Release archives remain the reference
+  builds, and Linux arm64 is outside the
+  [supported release platforms](release-policy.md#supported-release-scope).
 - Docker Desktop runs containers in a virtual machine and routes traffic to
   your machine through it. Latency and throughput measured this way include
   that overhead. For numbers you intend to compare or publish, run the native

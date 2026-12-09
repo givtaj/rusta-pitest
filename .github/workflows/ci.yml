@@ -68,7 +68,7 @@ jobs:
           persist-credentials: false
 
       - name: Build container image
-        run: docker build --build-arg REVISION="$GITHUB_SHA" --tag rusta-pitest:ci .
+        run: docker build --tag rusta-pitest:ci .
 
       - name: Smoke-test container image
         run: python3 scripts/container-smoke.py rusta-pitest:ci --expected-revision "$GITHUB_SHA" --require-clean

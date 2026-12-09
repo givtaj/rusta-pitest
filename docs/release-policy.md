@@ -130,6 +130,9 @@ other external service.
   musl/Alpine, and other Linux architectures are unverified.
 - macOS arm64 built and tested on the selected GitHub runner. Intel macOS and
   Windows are unverified. The macOS executable is unsigned and not notarized.
+- The `Dockerfile` builds a container image from source for Linux x86_64 or
+  arm64. CI builds and smoke-tests it on x86_64 only. The image is not
+  published and is not a release artifact; no threshold above depends on it.
 - Direct benchmarks use HTTP/HTTPS over HTTP/1.1 with closed-loop concurrency,
   or fixed-rate open-loop arrivals with `--rate`, and connection reuse. Custom
   headers and session cookies are not supported by those commands. OpenAPI
