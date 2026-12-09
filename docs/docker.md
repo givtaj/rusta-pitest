@@ -7,9 +7,10 @@ Engine 23.0 or later with the Buildx plugin. If the build stops with
 `the --mount option requires BuildKit`, install that plugin.
 
 No image is published to a registry yet, so you build it locally. The first
-build downloads the Rust build image, compiles the CLI and takes a few minutes
-and just under 2 GB of disk. Later builds reuse the downloaded images and
-crates, but any change to the source compiles the CLI again.
+build downloads the Rust build image and compiles the CLI. It takes a few
+minutes, needs about 2.5 GB of free disk while it runs and keeps about 1.7 GB
+afterwards. Later builds reuse the downloaded images and crates, but any new
+commit or any change to a file the build reads compiles the CLI again.
 
 ## Build the image and run the demo
 
@@ -95,24 +96,32 @@ its report, marked interrupted
 ends at once.
 
 `docker stop` puts a deadline on that wait. When its timeout ends, Docker
-kills the container: the run exits with code `137`, writes no report and can
-leave a `.rusta-pitest-*.tmp` file in the mounted folder. Do not rely on the
-default timeout. Docker documents 10 seconds, the Docker daemon can be
-configured with another value, and a Docker Desktop install tested for this
-page allowed about 3 seconds. The wait lasts at most the plan's
-`drain_timeout_ms`, or `--timeout-ms` for a `--rate` run, both 5 seconds by
-default; a capacity sweep waits its `timeout_ms` plus one second. Set a stop
-timeout that covers it, when you start the run or when you stop it.
+kills the container: the run exits with code `137` and writes no report. Do
+not rely on the default timeout. Docker documents 10 seconds, the Docker
+daemon can be configured with another value, and a Docker Desktop install
+tested for this page allowed about 3 seconds. The wait lasts at most the
+plan's `drain_timeout_ms`, or `--timeout-ms` for a `--rate` run, both 5
+seconds by default; a capacity sweep waits its `timeout_ms` plus one second.
+Set a stop timeout a few seconds longer than that wait, because a timeout
+equal to it still kills the run before the report is written. Set it when you
+start the run or when you stop it; either is enough.
 
 ```sh
-docker run --rm --stop-timeout 30 rusta-pitest get http://host.docker.internal:8000/ --rate 20 --duration-secs 60
-docker stop -t 30 NAME
+# When you start the run:
+docker run --rm --name check --stop-timeout 30 rusta-pitest get http://host.docker.internal:8000/ --rate 20 --duration-secs 60
+# Or when you stop it, from another terminal:
+docker stop -t 30 check
 ```
 
 In Compose, set `stop_grace_period: 30s` on the service. Signals other than an
 interrupt end a run at once without a report. That includes SIGTERM, which
 `docker kill -s TERM` and `timeout` send by default; use `docker kill -s INT`
 or `timeout -s INT`.
+
+A run with `--output` that is killed or ends at once leaves an empty
+`.rusta-pitest-*.tmp` file in the mounted folder. Delete it. In a container
+these names repeat, and `--output` starts to fail once 32 of them have piled
+up in a folder.
 
 ## Save reports and read your own files
 
@@ -128,8 +137,9 @@ docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" \
 `report.json` appears in the current folder. `--user` runs the CLI with your
 user ID in place of the image's unprivileged user `65532`. Docker Engine on
 Linux needs it: without it the CLI cannot write to your folder and `--output`
-fails with `Permission denied`. Docker Desktop gives the files to you either
-way, so in PowerShell, which has no `id`, use
+fails with `Permission denied`. With rootless Docker, use `--user 0:0`
+instead: there the container's root is your own user. Docker Desktop gives
+the files to you either way, so in PowerShell, which has no `id`, use
 `docker run --rm -v "${PWD}:/work" rusta-pitest demo --output report.json`.
 
 As elsewhere, `--output` never replaces an existing file. Relative paths in
@@ -192,6 +202,8 @@ CRLF line endings can count as modified too. A build from a Git URL, a linked
 worktree or a submodule reports `git_revision: null`; for a Git URL, add
 `--build-arg BUILDKIT_CONTEXT_KEEP_GIT_DIR=1` to record the revision.
 `runner.target` is `x86_64-unknown-linux-gnu` or `aarch64-unknown-linux-gnu`.
+The examples in the image are those of the recorded revision. A build without
+a revision takes every file it finds under `examples/`.
 
 Useful build arguments:
 

@@ -15,8 +15,10 @@ import os
 from pathlib import Path
 import platform
 import re
+import signal
 import socket
 import subprocess
+import sys
 import tarfile
 import tempfile
 import threading
@@ -44,14 +46,18 @@ STARTED = []
 
 def require(condition, message):
     if not condition:
-        raise SystemExit(f"container smoke failed: {message}")
+        # Printed here, not on exit, so that it shows before the cleanup runs.
+        print(f"container smoke failed: {message}", file=sys.stderr, flush=True)
+        raise SystemExit(1)
 
 
 def docker(*args, timeout=120, text=True):
     try:
         return subprocess.run(["docker", *args], capture_output=True, text=text, timeout=timeout)
     except subprocess.TimeoutExpired:
-        raise SystemExit(f"container smoke failed: docker {args[0]} did not finish in {timeout} s") from None
+        require(False, f"docker {args[0]} did not finish in {timeout} s")
+    except FileNotFoundError:
+        require(False, "the docker command was not found")
 
 
 def checked(*args):
@@ -61,7 +67,7 @@ def checked(*args):
 
 
 def named():
-    """Name the next container so that it can be removed however this script ends."""
+    """Name the next container so that the cleanup at the end can remove it."""
     STARTED.append(f"rusta-smoke-{os.getpid()}-{len(STARTED)}")
     return ["--name", STARTED[-1]]
 
@@ -108,6 +114,26 @@ def host_loopback():
     return [], "host.docker.internal"
 
 
+def committed_examples():
+    """Return the examples an image build takes: those of the commit, or those on disk without Git."""
+    def git(*args, text):
+        return subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, text=text)
+
+    try:
+        # Ask Git only when this checkout is the repository, not a folder inside another one.
+        prefix = git("rev-parse", "--show-prefix", text=True)
+        if prefix.returncode == 0 and not prefix.stdout.strip():
+            archive = git("archive", "HEAD", "examples", text=False)
+            if archive.returncode == 0:
+                with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tree:
+                    return {member.name: tree.extractfile(member).read()
+                            for member in tree.getmembers() if member.isfile()}
+    except OSError:
+        pass
+    return {path.relative_to(ROOT).as_posix(): path.read_bytes()
+            for path in (ROOT / "examples").rglob("*") if path.is_file() and path.name != ".DS_Store"}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("image")
@@ -138,17 +164,19 @@ def main():
     with tarfile.open(fileobj=io.BytesIO(exported.stdout)) as filesystem:
         members = {(member.name[2:] if member.name.startswith("./") else member.name): member
                    for member in filesystem.getmembers()}
+        bundled = {name[len("work/"):]: filesystem.extractfile(member).read()
+                   for name, member in members.items() if member.isfile() and name.startswith("work/")}
     files = {name for name, member in members.items() if member.isfile()}
     require(REQUIRED_FILES <= files, f"missing files: {sorted(REQUIRED_FILES - files)}")
     shells = sorted(name for name in members if name.rsplit("/", 1)[-1] in SHELLS)
     require(not shells, f"runtime unexpectedly has a shell: {shells}")
-    # The bundled examples are the ones Git tracks, as in a release archive.
-    tracked = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "--", "examples"],
-                             capture_output=True, text=True)
-    examples = ({name for name in tracked.stdout.split("\0") if name} if tracked.returncode == 0 else
-                {path.relative_to(ROOT).as_posix() for path in (ROOT / "examples").rglob("*") if path.is_file()})
-    bundled = {name[len("work/"):] for name in files if name.startswith("work/")}
-    require(bundled == examples, f"bundled examples differ from this checkout: {sorted(bundled ^ examples)}")
+    # The working directory holds the committed examples and nothing else.
+    examples = committed_examples()
+    require(bundled.keys() == examples.keys(),
+            f"bundled examples: missing {sorted(examples.keys() - bundled.keys())}, "
+            f"unexpected {sorted(bundled.keys() - examples.keys())}")
+    changed = sorted(name for name in examples if bundled[name] != examples[name])
+    require(not changed, f"bundled examples differ from this checkout: {changed}")
 
     default = run()
     require(default.returncode == 0 and "Usage:" in default.stdout, "default command did not print help")
@@ -197,7 +225,10 @@ def main():
         network, host = host_loopback()
         container = start(*HARDENING, *network, *mount, image, "get", f"http://{host}:{listener.port}/",
                           "--rate", "1", "--duration-secs", "60", "--output", "interrupted.json")
-        listener.reached.wait(15)
+        if not listener.reached.wait(15):
+            output = docker("logs", container)
+            require(False, f"the run did not reach {host}:{listener.port} on this machine, so no drain was "
+                           f"tested: {(output.stdout + output.stderr).strip() or 'no output from the run'}")
         time.sleep(1)
         seconds, exit_code = stop(container)
         require(exit_code == 1 and seconds < 20, f"draining run: stop took {seconds:.1f}s, exit {exit_code}")
@@ -205,10 +236,10 @@ def main():
         require(interrupted.is_file(), "an interrupted run did not save its report")
         drained = json.loads(interrupted.read_text())
         require(drained["interrupted"] is True, "the report of a stopped run is not marked interrupted")
-        require(seconds >= 2 and drained["counts"]["reasons"].get("timeout", 0) >= 1,
-                f"no request was in flight when the run was stopped, so no drain was tested: stop took "
-                f"{seconds:.1f}s with {drained['counts']['reasons']}; the container has to reach "
-                f"{host}:{listener.port} on this machine")
+        # A request in flight ends at its own timeout or, at the latest, when the drain does.
+        reasons = drained["counts"]["reasons"]
+        require(seconds >= 2 and reasons.get("timeout", 0) + reasons.get("drain_timeout", 0) >= 1,
+                f"the stop did not wait for a request in flight: it took {seconds:.1f}s with {reasons}")
 
     # The wizard waits on stdin and installs no signal handler. As PID 1 it
     # would ignore the stop until Docker kills it; behind tini it ends at once.
@@ -222,8 +253,14 @@ def main():
 
 
 if __name__ == "__main__":
+    # A termination or hang-up also has to reach the cleanup below.
+    for number in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(number, lambda received, frame: sys.exit(128 + received))
     try:
         main()
     finally:
         if STARTED:
-            subprocess.run(["docker", "rm", "--force", *STARTED], capture_output=True)
+            try:
+                subprocess.run(["docker", "rm", "--force", *STARTED], capture_output=True, timeout=60)
+            except (OSError, subprocess.TimeoutExpired):
+                print(f"could not remove containers: {' '.join(STARTED)}", file=sys.stderr)

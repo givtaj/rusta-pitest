@@ -27,10 +27,11 @@ ARG CARGO_BUILD_JOBS
 # a layer. build.rs records the Git revision when the context is a full
 # checkout (a .git directory); otherwise reports carry `git_revision: null`.
 #
-# tini keeps its Debian path, copyright file and package record, the last in
-# the form the runtime base uses, so image scanners can identify it. In a full
-# checkout the bundled examples are the tracked ones: untracked files are
-# dropped. Without Git metadata every file under examples/ is bundled.
+# tini keeps its Debian path and copyright file, and its package record goes
+# where the runtime base keeps its own, so image scanners can identify it. In
+# a full checkout the bundled examples are the committed ones, matching the
+# revision the binary records. Without Git metadata they are whatever files
+# the context has under examples/.
 WORKDIR /src
 RUN --mount=type=bind,target=/src \
     --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
@@ -46,12 +47,15 @@ RUN --mount=type=bind,target=/src \
         /tmp/notices/RUST-STDLIB-LICENSE.html \
     && install -D -m 0755 /usr/bin/tini /out/usr/bin/tini \
     && install -D -m 0644 /usr/share/doc/tini/copyright /out/usr/share/doc/tini/copyright \
-    && mkdir -p /out/var/lib/dpkg/status.d /out/work/examples \
+    && mkdir -p /out/var/lib/dpkg/status.d /out/work \
     && dpkg-query --status tini > /out/var/lib/dpkg/status.d/tini \
-    && cp -R examples/* /out/work/examples/ \
-    && { git ls-files -z --others --directory -- examples 2>/dev/null || true; } \
-        | (cd /out/work && xargs -0 -r rm -rf --) \
-    && rm -rf /tmp/target /tmp/notices
+    && if git archive --output=/tmp/examples.tar HEAD examples 2>/dev/null; then \
+           tar -x -f /tmp/examples.tar -C /out/work; \
+       else \
+           cp -R examples /out/work/; \
+       fi \
+    && chmod -R u=rwX,go=rX /out/work \
+    && rm -rf /tmp/target /tmp/notices /tmp/examples.tar
 
 FROM ${RUNTIME_IMAGE}
 
