@@ -130,6 +130,14 @@ other external service.
   musl/Alpine, and other Linux architectures are unverified.
 - macOS arm64 built and tested on the selected GitHub runner. Intel macOS and
   Windows are unverified. The macOS executable is unsigned and not notarized.
+- The `Dockerfile` builds a container image from source for Linux x86_64 or
+  arm64. CI builds and smoke-tests it on both architectures when a pull
+  request changes its build files or examples. A maintainer may publish it
+  to `ghcr.io/givtaj/rusta-pitest` by running the `Container image` workflow
+  for `main` or for a version tag; the workflow smoke-tests both
+  architectures first and refuses to replace a published version. The image
+  is a convenience and not a release artifact; no threshold above depends on
+  it.
 - Direct benchmarks use HTTP/HTTPS over HTTP/1.1 with closed-loop concurrency,
   or fixed-rate open-loop arrivals with `--rate`, and connection reuse. Custom
   headers and session cookies are not supported by those commands. OpenAPI

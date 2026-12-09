@@ -36,6 +36,15 @@ The server still returns 200. The CLI prints
 Use `--output FILE` with either command to save the result to a new file.
 Then [check your own endpoint](#check-your-own-api) with the same status assertion.
 
+With Docker instead of a download or Rust, build the image and run the same
+demo. [Run rusta-pitest in Docker](docs/docker.md) covers reaching your own
+service and saving reports.
+
+```sh
+docker build -t rusta-pitest https://github.com/givtaj/rusta-pitest.git#main
+docker run --rm rusta-pitest demo
+```
+
 ## Preview a workload
 
 From the extracted [binary archive](#install-the-alpha), open the folder

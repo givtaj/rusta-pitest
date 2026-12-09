@@ -28,6 +28,7 @@ include = [
     "/README.md",
     "/CHANGELOG.md",
     "/docs/README.md",
+    "/docs/docker.md",
     "/docs/json-reports.md",
     "/docs/openapi-suites.md",
     "/docs/workloads.md",

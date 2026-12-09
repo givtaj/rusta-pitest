@@ -1,0 +1,208 @@
+name: Container image
+
+# Publishes ghcr.io/<owner>/rusta-pitest for linux/amd64 and linux/arm64.
+#
+# Publishing is a maintainer action: only a manual run pushes anything. A pull
+# request that changes the image's inputs builds and smoke-tests both
+# architectures without pushing.
+on:
+  pull_request:
+    paths:
+      - Dockerfile
+      - .dockerignore
+      - build.rs
+      - examples/**
+      - licenses/**
+      - scripts/container-smoke.py
+      - scripts/generate-notices.py
+      - .github/workflows/container.yml
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: What to publish, either main or an existing version tag (for example v0.1.0-alpha.12)
+        required: true
+        default: main
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: container-${{ github.event_name }}-${{ inputs.ref || github.ref }}
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/${{ github.repository_owner }}/rusta-pitest
+
+jobs:
+  build:
+    name: Build and smoke (${{ matrix.arch }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            arch: amd64
+            target: x86_64-unknown-linux-gnu
+          - os: ubuntu-24.04-arm
+            arch: arm64
+            target: aarch64-unknown-linux-gnu
+    outputs:
+      revision: ${{ steps.source.outputs.revision }}
+      tags: ${{ steps.source.outputs.tags }}
+    steps:
+      - name: Validate what to publish
+        id: ref
+        env:
+          REQUESTED: ${{ inputs.ref }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          if [[ -n "$PR_HEAD_SHA" ]]; then
+            echo "checkout=$PR_HEAD_SHA" >> "$GITHUB_OUTPUT"
+          elif [[ "$REQUESTED" == main ]]; then
+            echo "checkout=refs/heads/main" >> "$GITHUB_OUTPUT"
+          elif [[ "$REQUESTED" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "checkout=refs/tags/$REQUESTED" >> "$GITHUB_OUTPUT"
+            echo "version=${REQUESTED#v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::ref must be main or a version tag such as v0.1.0-alpha.12"
+            exit 1
+          fi
+
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.ref.outputs.checkout }}
+          persist-credentials: false
+
+      - name: Resolve revision, version and image tags
+        id: source
+        env:
+          TAG_VERSION: ${{ steps.ref.outputs.version }}
+        shell: bash
+        run: |
+          revision=$(git rev-parse HEAD)
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          test -n "$version"
+          if [[ -n "$TAG_VERSION" ]]; then
+            # A version tag publishes that version; the package must agree.
+            test "$TAG_VERSION" = "$version"
+            tags="$version latest"
+          else
+            tags="main sha-${revision:0:12}"
+          fi
+          {
+            echo "revision=$revision"
+            echo "version=$version"
+            echo "tags=$tags"
+            echo "staging=$IMAGE:build-${revision:0:12}-${{ matrix.arch }}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Refuse to replace a published version
+        if: github.event_name == 'workflow_dispatch' && steps.ref.outputs.version != ''
+        env:
+          VERSION: ${{ steps.ref.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+          GH_ACTOR: ${{ github.actor }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io --username "$GH_ACTOR" --password-stdin
+          if docker manifest inspect "$IMAGE:$VERSION" > /dev/null 2>&1; then
+            echo "::error::$IMAGE:$VERSION is already published; version tags are never moved"
+            exit 1
+          fi
+
+      # The image takes its examples from the commit. The smoke test fails if
+      # this file, which exists only in the working tree, is bundled.
+      - name: Add an example that is not committed
+        if: github.event_name == 'pull_request'
+        run: echo '{}' > examples/not-committed.json
+
+      - name: Build image
+        env:
+          STAGING: ${{ steps.source.outputs.staging }}
+          REVISION: ${{ steps.source.outputs.revision }}
+          VERSION: ${{ steps.source.outputs.version }}
+        run: |
+          docker build --tag "$STAGING" \
+            --label "org.opencontainers.image.version=$VERSION" \
+            --label "org.opencontainers.image.revision=$REVISION" \
+            .
+
+      - name: Smoke-test image
+        env:
+          STAGING: ${{ steps.source.outputs.staging }}
+          REVISION: ${{ steps.source.outputs.revision }}
+          VERSION: ${{ steps.source.outputs.version }}
+        run: |
+          python3 scripts/container-smoke.py "$STAGING" \
+            --expected-version "$VERSION" --expected-revision "$REVISION" --require-clean
+          test "$(docker image inspect --format '{{.Architecture}}' "$STAGING")" = "${{ matrix.arch }}"
+
+      - name: Push the image for this architecture
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          STAGING: ${{ steps.source.outputs.staging }}
+          GH_TOKEN: ${{ github.token }}
+          GH_ACTOR: ${{ github.actor }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io --username "$GH_ACTOR" --password-stdin
+          docker push "$STAGING"
+
+  publish:
+    name: Publish multi-architecture tags
+    if: github.event_name == 'workflow_dispatch'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Check out the published revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.build.outputs.revision }}
+          persist-credentials: false
+
+      - name: Join both architectures under the public tags
+        env:
+          REVISION: ${{ needs.build.outputs.revision }}
+          TAGS: ${{ needs.build.outputs.tags }}
+          GH_TOKEN: ${{ github.token }}
+          GH_ACTOR: ${{ github.actor }}
+        shell: bash
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io --username "$GH_ACTOR" --password-stdin
+          staging="$IMAGE:build-${REVISION:0:12}"
+          arguments=()
+          for tag in $TAGS; do
+            arguments+=(--tag "$IMAGE:$tag")
+          done
+          docker buildx imagetools create "${arguments[@]}" "$staging-amd64" "$staging-arm64"
+
+      - name: Pull the published image and smoke-test it
+        env:
+          REVISION: ${{ needs.build.outputs.revision }}
+          TAGS: ${{ needs.build.outputs.tags }}
+        shell: bash
+        run: |
+          first=${TAGS%% *}
+          docker pull "$IMAGE:$first"
+          python3 scripts/container-smoke.py "$IMAGE:$first" --expected-revision "$REVISION" --require-clean
+          {
+            echo "Published \`$IMAGE\` at revision \`$REVISION\` for linux/amd64 and linux/arm64."
+            echo
+            for tag in $TAGS; do
+              echo "- \`$IMAGE:$tag\`"
+            done
+            echo
+            echo '```'
+            docker buildx imagetools inspect "$IMAGE:$first"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
