@@ -96,15 +96,15 @@ an origin. With `--network host` on Linux the defaults work unchanged.
 
 Ctrl-C in the terminal that runs `docker run`, and `docker stop`, interrupt a
 run as Ctrl-C does outside Docker. A workload, a capacity sweep or a `--rate`
-run stops offering requests, waits for the requests in flight, then prints its
-summary and, with `--output`, saves its report
-([scheduling and bounds](workloads.md#scheduling-and-bounds)). Both are marked
+run stops offering requests and waits for the requests in flight
+([scheduling and bounds](workloads.md#scheduling-and-bounds)). It then saves
+its report, if `--output` is set, and prints its result. Both are marked
 interrupted, and the run exits with code `1`. Any other run ends at once with
 code `130`.
 
 `docker stop` puts a deadline on that wait and on writing the report. When
 its timeout ends, Docker kills the container: the run exits with code `137`,
-prints no summary and leaves no report. Do not rely on the default timeout.
+prints no result and leaves no report. Do not rely on the default timeout.
 Docker documents 10 seconds, the Docker daemon can be configured with another
 value, and a Docker Desktop install tested for this page allowed about 3
 seconds.
@@ -267,7 +267,7 @@ ones, or pass an image with its digest to pin one.
 - Saving a report to a folder mounted from Docker Desktop is slow. In a test
   for this page a report at the default evidence limits, about 3 MB, took
   about 15 seconds to save there, and under a second inside the container.
-  The run has not hung: it prints its summary only after the file is saved.
+  The run has not hung: it prints its result only after the file is saved.
   [A stop](#stop-a-run) has to allow for the save.
 - Running an x86_64 image on an arm64 machine through emulation is slow enough
   to limit the load generator. Build the image on the machine that runs it.
