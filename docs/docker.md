@@ -54,6 +54,11 @@ PASS — GET /health returned 200 (expected 200)
 exits with code `1`. `docker run` returns the CLI's exit code, so the image
 works as a pass/fail step in scripts and CI.
 
+Keep `--rm` in every command. A run is one check that ends, and without
+`--rm` Docker keeps a stopped container for each one, under a new random name
+every time. The Run button in Docker Desktop does the same and adds one more
+on each click. `docker container prune` removes stopped containers.
+
 Arguments after the image name are the same as for the installed
 `rusta-pitest`. Without arguments the image prints `--help`. The image holds
 the bundled `examples/` in its working directory, so the README's workload
