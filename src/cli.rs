@@ -224,9 +224,10 @@ pub(crate) fn redacted_url(url: &Url) -> Url {
     display
 }
 
+/// Checks a `--json` body with the same bounded parser as suites and contracts:
+/// at most 1 MiB, limited nesting and node count, and no duplicate keys.
 pub(crate) fn parse_json(input: &str) -> Result<String, String> {
-    serde_json::from_str::<serde_json::Value>(input)
-        .map_err(|error| format!("invalid JSON: {error}"))?;
+    crate::strict_json::parse_json(input.as_bytes())?;
     Ok(input.to_owned())
 }
 
