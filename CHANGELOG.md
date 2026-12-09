@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add a `Dockerfile` that builds the CLI from source into a small non-root
+  image for Linux x86_64 or arm64, with `tini` as the entrypoint so Ctrl-C and
+  `docker stop` interrupt a run. CI builds the image and runs
+  `scripts/container-smoke.py` against it. No image is published to a registry.
+  See [Run rusta-pitest in Docker](docs/docker.md).
 - Fix the open-loop scheduler dropping its own requests above roughly 100–200
   arrivals/second. `max_start_lag_ms` is now the only rule that skips an
   arrival for lateness: an arrival is no longer skipped because the next one

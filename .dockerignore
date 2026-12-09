@@ -1,0 +1,12 @@
+# Keep the build context to what the image build reads. `.git` stays in the
+# context so build.rs can record the source revision.
+target
+.claude
+.github
+reviews
+docs
+tests
+**/.DS_Store
+**/__pycache__
+Dockerfile
+.dockerignore
