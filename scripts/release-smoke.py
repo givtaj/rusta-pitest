@@ -341,7 +341,9 @@ def main():
                     process.kill()
                     process.communicate()
                     raise
-                document = json.loads((directory / f"{name}.json").read_text())
+                saved = directory / f"{name}.json"
+                assert saved.is_file(), (name, process.returncode, stdout, stderr)
+                document = json.loads(saved.read_text())
                 verdict = document["verdict"]
                 assert process.returncode == {"pass": 0, "fail": 1, "inconclusive": 3}[verdict], (
                     name, verdict, process.returncode, stdout, stderr)

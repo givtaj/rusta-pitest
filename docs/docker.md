@@ -32,7 +32,7 @@ docker run --rm ghcr.io/givtaj/rusta-pitest:main demo
 | `latest` | The newest published version |
 
 Release tags up to `v0.1.0-alpha.11` have no `Dockerfile`, so versions and
-`latest` start with the release after it. Until then, use `main`. Every
+`latest` start with `v0.1.0-alpha.12`. Every
 published image passed the same smoke test as a local build on both
 architectures, and its reports name the commit it was built from in
 `runner.git_revision`.

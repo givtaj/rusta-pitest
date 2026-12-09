@@ -138,9 +138,10 @@ rusta-pitest suite run api.suite.json</code></pre>
             <p>
               A closed-loop load test waits for each response before it sends
               the next request. When the server stalls, it sends less, records
-              a few slow samples and reports a calm p99. rusta-pitest keeps to
-              its schedule, counts every request, and tells you when the limit
-              was your machine rather than your API.
+              a few slow samples and reports a calm p99. With
+              <code>--rate</code>, rusta-pitest keeps to its schedule instead,
+              counts every request, and tells you when the limit was your
+              machine rather than your API.
             </p>
             <a
               class="doclink"
@@ -163,8 +164,9 @@ The client, not the target, fell behind its schedule, so the target was not judg
 <b class="warn">Verdict: INCONCLUSIVE</b>
 <span class="prompt">exit 3</span></code></pre>
               <div class="report-foot">
-                <span>Excerpt from an alpha.12 run against a loopback server,
-                  with the client paused for half a second on purpose.</span>
+                <span>Excerpt, latency lines left out, from an alpha.12 run
+                  against a loopback server, with the client paused for half a
+                  second on purpose.</span>
               </div>
             </div>
           </div>
@@ -174,9 +176,9 @@ The client, not the target, fell behind its schedule, so the target was not judg
             <li>
               <h3>Requests start on schedule.</h3>
               <p>
-                With <code>--rate</code>, requests start at fixed times however
-                slow the server gets, so a stall shows up in p99 instead of
-                disappearing.
+                With <code>--rate</code>, requests start at fixed times instead
+                of waiting for the previous response, so a stall shows up in
+                p99 instead of disappearing.
               </p>
             </li>
             <li>
@@ -190,9 +192,9 @@ The client, not the target, fell behind its schedule, so the target was not judg
             <li>
               <h3>Your machine is not blamed on your API.</h3>
               <p>
-                If this machine could not start requests on time, the run is
-                inconclusive and exits 3. It is not a pass and not a fail.
-                Lower the rate and run it again.
+                If the only problem was that this machine could not start
+                requests on time, the run is inconclusive and exits 3, neither
+                a pass nor a fail. Lower the rate and run it again.
               </p>
             </li>
             <li>
@@ -200,8 +202,9 @@ The client, not the target, fell behind its schedule, so the target was not judg
               <p>
                 Tests run on every change, on Linux and macOS, against loopback
                 servers of known behaviour. At 1,000 requests a second 99.9%
-                must start, a 20 ms delay must read as 20 ms, and a one-second
-                freeze must show in the fixed-rate p99.
+                must start, 95% within 10 ms of schedule. A 20 ms delay must
+                read as 20 ms, and a one-second freeze must show in the p99 of
+                a 100-a-second fixed-rate run.
               </p>
             </li>
           </ul>
@@ -212,6 +215,11 @@ The client, not the target, fell behind its schedule, so the target was not judg
                 Load comes from one machine. <code>--rate</code> accepts up to
                 2,000 requests a second, which is not a promise that your
                 machine can sustain it.
+              </li>
+              <li>
+                <code>--rate</code> holds at most 128 requests in flight. An
+                offer that finds no free slot is counted as unsent and fails
+                the run; it is never queued.
               </li>
               <li>HTTP/1.1 only, with no retries, redirects or proxies.</li>
               <li>
