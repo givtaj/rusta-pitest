@@ -562,11 +562,14 @@ fn invalid_configuration_is_rejected_before_connecting() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
+    let deep_json = format!("{}{}", "[".repeat(100), "]".repeat(100));
     for args in [
         vec!["get", &url, "--requests", "0"],
         vec!["get", &url, "--duration-secs", "0"],
         vec!["get", &url, "--requests", "1", "--duration-secs", "1"],
         vec!["post", &url, "--json", "{invalid}"],
+        vec!["post", &url, "--json", r#"{"a":1,"a":2}"#],
+        vec!["post", &url, "--json", &deep_json],
     ] {
         let output = run(&args);
         assert_eq!(output.status.code(), Some(2), "{output:?}");
