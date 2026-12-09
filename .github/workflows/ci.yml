@@ -1,8 +1,17 @@
 name: CI
 
+# Branch pushes are covered by their pull request; running both doubled every
+# macOS job. main still runs on push so merges and the cache stay current.
 on:
   push:
+    branches: [main]
   pull_request:
+  workflow_dispatch:
+
+# A newer push to the same pull request makes the older run worthless.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -27,6 +36,14 @@ jobs:
 
       - name: Install stable Rust components
         run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy --component rust-docs
+
+      # Caches dependencies and ~/.cargo/bin (cargo-audit) only. The crate itself
+      # is always rebuilt, so the revision embedded by build.rs stays exact.
+      # Only main saves, so pull requests read a cache they cannot poison.
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Check Rust formatting
         run: cargo fmt --check
