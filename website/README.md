@@ -30,5 +30,5 @@ Workers scripts) and `CLOUDFLARE_ACCOUNT_ID`.
 Update the release tag in the hero, the install blocks, the documentation
 links and the footer of `dist/index.html`. Deploy only after the release's
 archives and its container image are published, since the page links to both.
-The three files under `dist/reports/` were recorded with alpha.9; replace them
+The three files under `dist/reports/` were recorded with alpha.12; replace them
 and the note beside the report viewer when you record new ones.

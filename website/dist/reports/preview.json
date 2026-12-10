@@ -30,15 +30,16 @@
   "requires_write_opt_in": false,
   "runner": {
     "build_profile": "release",
-    "git_revision": "01de3eb65d7d5e62501b6af7f62516a3e2bd849f",
+    "git_revision": "e4345a30bc8c6e43bdd2e444029d2ebb30deaecc",
     "name": "rusta-pitest",
     "rustc_version": "rustc 1.100.1 (20ddd0171 2026-11-25)",
     "source_dirty": false,
     "target": "aarch64-apple-darwin",
-    "version": "0.1.0-alpha.9"
+    "version": "0.1.0-alpha.12"
   },
   "runtime_secrets_loaded": false,
   "schema_version": 2,
   "setup_steps": 0,
+  "verdict": "preview",
   "workload_version": 1
 }

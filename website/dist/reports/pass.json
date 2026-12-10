@@ -13,20 +13,20 @@
     "started": 1,
     "unsent": 0
   },
-  "elapsed_secs": 1.001997917,
+  "elapsed_secs": 1.00223475,
   "evidence": {
     "byte_scope": "compact_records_plus_one_delimiter_each_excluding_report_envelope",
     "captured_records": 1,
     "complete": true,
     "dropped_records": 0,
     "enabled": true,
-    "encoded_records_bytes": 252,
+    "encoded_records_bytes": 265,
     "max_bytes": 2097152,
     "max_records": 10000,
     "records": [
       {
         "actor": "reader",
-        "completed_ms": 0.906542,
+        "completed_ms": 1.1152090000000001,
         "group": "reads",
         "operation": "read",
         "outcome": "passed",
@@ -36,7 +36,7 @@
         "request_id": "request-1",
         "scheduled_ms": 0.0,
         "sequence_id": null,
-        "started_ms": 0.053,
+        "started_ms": 0.087834,
         "status": 200,
         "step": 0
       }
@@ -44,6 +44,10 @@
     "retention": "prefix_until_first_limit"
   },
   "executed": true,
+  "generator": {
+    "limited": false,
+    "scheduler_late_unsent": 0
+  },
   "interrupted": false,
   "kind": "workload",
   "measurement": {
@@ -54,7 +58,7 @@
     "error_rate_denominator": "completed",
     "group_capacity": "reserved_no_borrowing",
     "http_response_count_definition": "fully_consumed_response_bodies",
-    "late_policy": "skip_expired_no_catch_up",
+    "late_policy": "catch_up_within_start_lag_allowance",
     "latency_scope": "full_response_and_assertions_or_failure",
     "load_model": "fixed_arrival",
     "max_in_flight": 16,
@@ -81,24 +85,24 @@
       "unsent": 0
     },
     "latency": {
-      "max_ms": 0.853,
-      "p50_ms": 0.853,
-      "p95_ms": 0.853,
-      "p99_ms": 0.853,
+      "max_ms": 1.027,
+      "p50_ms": 1.027,
+      "p95_ms": 1.027,
+      "p99_ms": 1.027,
       "samples": 1
     },
     "scheduled_to_terminal": {
-      "max_ms": 0.906,
-      "p50_ms": 0.906,
-      "p95_ms": 0.906,
-      "p99_ms": 0.906,
+      "max_ms": 1.115,
+      "p50_ms": 1.115,
+      "p95_ms": 1.115,
+      "p99_ms": 1.115,
       "samples": 1
     },
     "start_lag": {
-      "max_ms": 0.053,
-      "p50_ms": 0.053,
-      "p95_ms": 0.053,
-      "p99_ms": 0.053,
+      "max_ms": 0.087,
+      "p50_ms": 0.087,
+      "p95_ms": 0.087,
+      "p99_ms": 0.087,
       "samples": 1
     }
   },
@@ -116,20 +120,20 @@
   "rates": {
     "arrival_window_secs": 1.0,
     "completed_denominator": "elapsed_including_drain",
-    "completed_per_sec": 0.9980060667132106,
+    "completed_per_sec": 0.9977702329718662,
     "offered_and_started_denominator": "planned_arrival_window",
     "offered_per_sec": 1.0,
     "started_per_sec": 1.0
   },
-  "run_id": "run-1796299032179-48683",
+  "run_id": "run-1796910346991-2269",
   "runner": {
     "build_profile": "release",
-    "git_revision": "01de3eb65d7d5e62501b6af7f62516a3e2bd849f",
+    "git_revision": "e4345a30bc8c6e43bdd2e444029d2ebb30deaecc",
     "name": "rusta-pitest",
     "rustc_version": "rustc 1.100.1 (20ddd0171 2026-11-25)",
     "source_dirty": false,
     "target": "aarch64-apple-darwin",
-    "version": "0.1.0-alpha.9"
+    "version": "0.1.0-alpha.12"
   },
   "schema_version": 2,
   "sequence_counts": {
@@ -163,24 +167,24 @@
           "unsent": 0
         },
         "latency": {
-          "max_ms": 0.853,
-          "p50_ms": 0.853,
-          "p95_ms": 0.853,
-          "p99_ms": 0.853,
+          "max_ms": 1.027,
+          "p50_ms": 1.027,
+          "p95_ms": 1.027,
+          "p99_ms": 1.027,
           "samples": 1
         },
         "scheduled_to_terminal": {
-          "max_ms": 0.906,
-          "p50_ms": 0.906,
-          "p95_ms": 0.906,
-          "p99_ms": 0.906,
+          "max_ms": 1.115,
+          "p50_ms": 1.115,
+          "p95_ms": 1.115,
+          "p99_ms": 1.115,
           "samples": 1
         },
         "start_lag": {
-          "max_ms": 0.053,
-          "p50_ms": 0.053,
-          "p95_ms": 0.053,
-          "p99_ms": 0.053,
+          "max_ms": 0.087,
+          "p50_ms": 0.087,
+          "p95_ms": 0.087,
+          "p99_ms": 0.087,
           "samples": 1
         }
       },
@@ -195,6 +199,7 @@
   },
   "setup_failed": false,
   "thresholds": [],
-  "wall_anchor_unix_ms": 1796299032179,
+  "verdict": "pass",
+  "wall_anchor_unix_ms": 1796910346991,
   "workload_version": 1
 }
