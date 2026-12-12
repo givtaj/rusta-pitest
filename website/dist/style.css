@@ -1038,6 +1038,7 @@ footer {
 }
 footer .wrap {
   padding-block: 32px;
+  flex-wrap: wrap;
   gap: 28px;
   color: var(--muted);
   font-size: 0.92rem;
@@ -1046,6 +1047,12 @@ footer .wrap {
   font-size: 1.3rem;
   color: var(--ink);
   margin-right: auto;
+}
+.credits a {
+  display: inline-block;
+  padding-block: 6px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
 @media (scripting: none) {
@@ -1358,11 +1365,11 @@ footer .wrap {
     width: auto;
   }
   footer .wrap {
-    flex-wrap: wrap;
     gap: 17px;
     font-size: 0.85rem;
   }
-  .foot-brand {
+  .foot-brand,
+  .credits {
     flex-basis: 100%;
   }
 }
