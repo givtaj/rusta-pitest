@@ -3,8 +3,8 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="color-scheme" content="light" />
-    <meta name="theme-color" content="#f5f6ef" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#0c0c0b" />
     <meta
       name="description"
       content="rusta-pitest is a Rust CLI that checks HTTP responses, validates them against an OpenAPI contract, and measures latency under load. Try it with one command."
@@ -22,8 +22,10 @@
       content="One Rust binary that checks HTTP responses, validates them against an OpenAPI contract, and measures latency under load."
     />
     <meta property="og:url" content="https://rusta-pitest.givtaj.workers.dev/" />
-    <link rel="icon" href="icon.png" />
+    <link rel="icon" href="mark.svg" />
     <link rel="stylesheet" href="style.css" />
+    <script defer src="model.js"></script>
+    <script defer src="flow.js"></script>
     <script defer src="viewer.js"></script>
   </head>
   <body>
@@ -31,97 +33,417 @@
     <header>
       <div class="wrap mast">
         <a class="brand" href="#main"
-          ><span class="mark" aria-hidden="true">›_</span>rusta-pitest<span
-            class="stage"
-            >alpha</span
-          ></a
+          ><img src="mark.svg" width="36" height="32" alt="" />rusta-pitest</a
         >
-        <nav aria-label="Site">
-          <a href="#jobs">What it does</a><a href="#measure">How it measures</a
-          ><a href="#report">Sample report</a><a href="#install">Install</a
-          ><a class="repo" href="https://github.com/givtaj/rusta-pitest"
-            >GitHub</a
-          >
+        <span class="stage">alpha.12</span>
+        <button
+          id="menu"
+          aria-label="Menu"
+          aria-expanded="false"
+          aria-controls="nav"
+          hidden
+        >
+          <span></span><span></span>
+        </button>
+        <nav id="nav" aria-label="Site">
+          <a href="#jobs">What it does</a>
+          <a href="#measure">How it measures</a>
+          <a href="#report">Sample report</a>
+          <a href="#install">Install</a>
         </nav>
+        <a class="repo" href="https://github.com/givtaj/rusta-pitest">
+          <svg
+            width="19"
+            height="19"
+            viewBox="0 0 24 24"
+            fill="currentColor"
+            aria-hidden="true"
+          >
+            <path
+              d="M12 .5a12 12 0 0 0-3.8 23.4c.6.1.82-.26.82-.58v-2.27c-3.34.72-4.04-1.42-4.04-1.42-.55-1.39-1.34-1.76-1.34-1.76-1.09-.75.09-.73.09-.73 1.21.09 1.84 1.24 1.84 1.24 1.07 1.84 2.81 1.31 3.5 1 .11-.78.42-1.31.76-1.61-2.67-.31-5.48-1.34-5.48-5.94 0-1.31.47-2.39 1.24-3.23-.13-.3-.54-1.53.11-3.18 0 0 1.02-.33 3.3 1.23a11.52 11.52 0 0 1 6 0c2.29-1.56 3.3-1.23 3.3-1.23.66 1.65.25 2.88.12 3.18a4.64 4.64 0 0 1 1.23 3.23c0 4.61-2.81 5.63-5.49 5.93.43.37.82 1.1.82 2.23v3.32c0 .32.22.69.83.57A12 12 0 0 0 12 .5Z"
+            />
+          </svg>
+          GitHub <span aria-hidden="true">↗</span>
+        </a>
       </div>
     </header>
     <main id="main">
-      <div class="field">
+      <div class="stage-light">
         <div class="wrap hero">
           <section class="intro" aria-labelledby="outcome">
-            <p class="category">HTTP API checks and load tests</p>
-            <h1 id="outcome">Test your API.<br /><em>Trust the report.</em></h1>
+            <p class="category">HTTP API checks &amp; load tests</p>
+            <h1 id="outcome">Test your API.<br /><em>Spot the stalls.</em></h1>
             <p class="lead">
-              rusta-pitest is one Rust binary that checks HTTP responses,
-              validates them against your OpenAPI contract, and measures
-              latency under load. Every run can save a versioned JSON report,
-              and the exit code tells your CI what happened.
+              Check HTTP responses, validate OpenAPI contracts, and measure latency under
+              load with one Rust CLI.
             </p>
             <div class="actions">
-              <a class="primary" href="#install">Try it in one command</a
-              ><a class="plain" href="#report">See a sample report</a>
+              <a class="primary" href="#install">
+                <svg
+                  width="19"
+                  height="19"
+                  viewBox="0 0 20 20"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="m3 4 6 6-6 6M11 16h6" />
+                </svg>
+                Try one command
+              </a>
+              <a class="plain" href="#report"
+                >View sample report <span aria-hidden="true">→</span></a
+              >
             </div>
-            <p class="fineprint">
-              Apache 2.0 · macOS, Linux and Docker · no account
-            </p>
           </section>
-          <section class="inspector terminal" aria-labelledby="demo-title">
-            <div class="bar">
-              <span class="terminalmark" aria-hidden="true">›_</span>
-              <h2 id="demo-title">Your first run</h2>
-              <span class="bar-meta">Loopback only</span>
-            </div>
-            <div class="panel">
-              <pre class="session"><code><span class="prompt">$</span> <span id="code-hero">docker run --rm ghcr.io/givtaj/rusta-pitest:latest demo</span>
-<b class="ok">PASS</b> — GET /health returned 200 (expected 200)
+          <div class="scene" aria-hidden="true">
+            <canvas width="800" height="490" id="flow"></canvas>
+            <span class="node client">Client</span>
+            <span class="node service">Service</span>
+            <span class="stall-tag" hidden>Stalled</span>
+          </div>
+        </div>
 
-<span class="prompt">$</span> docker run --rm ghcr.io/givtaj/rusta-pitest:latest demo --expect-status 204
-<b class="bad">FAIL</b> — GET /health returned 200 (expected 204)
-<span class="prompt">exit 1</span></code></pre>
-              <div class="report-foot">
-                <span>Starts its own temporary server. Nothing to set up.</span
-                ><button type="button" class="ghost" data-copy="code-hero">
-                  Copy
+        <section id="simulation" class="wrap simulator" aria-labelledby="simulation-title">
+          <div class="controls">
+            <div class="bar">
+              <svg
+                width="22"
+                height="22"
+                viewBox="0 0 24 24"
+                stroke="currentColor"
+                fill="none"
+                stroke-width="1.8"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M1 12h5l4-9 4 18 4-9h5" />
+              </svg>
+              <h2 id="simulation-title">5-second simulation</h2>
+              <span class="meta">Synthetic</span>
+            </div>
+            <fieldset class="modes" disabled>
+              <legend class="sr">Scheduling mode</legend>
+              <label
+                ><input type="radio" name="mode" value="closed" /><span
+                  >Closed loop<small>1 client</small></span
+                ></label
+              >
+              <label
+                ><input type="radio" name="mode" value="fixed" checked /><span
+                  >Fixed rate<small>100 req/s</small></span
+                ></label
+              >
+            </fieldset>
+            <label class="stall"
+              ><input
+                type="checkbox"
+                id="stall"
+                role="switch"
+                checked
+                disabled
+              /><span></span>Inject a 1 s server stall</label
+            >
+          </div>
+          <div class="readout">
+            <div class="stats-line">
+              <dl
+                class="stats"
+                aria-label="Five-second totals"
+                aria-live="polite"
+                aria-atomic="true"
+              >
+                <div>
+                  <dt>Started</dt>
+                  <dd id="started">500</dd>
+                </div>
+                <div>
+                  <dt>Delayed</dt>
+                  <dd id="delayed">100</dd>
+                </div>
+                <div>
+                  <dt>p99 latency</dt>
+                  <dd><span id="p99">960</span> <small>ms</small></dd>
+                </div>
+                <div>
+                  <dt>Max latency</dt>
+                  <dd><span id="max">1,010</span> <small>ms</small></dd>
+                </div>
+              </dl>
+              <div class="playback" hidden>
+                <button id="play" aria-label="Pause simulation" title="Pause simulation">
+                  <svg
+                    width="18"
+                    height="18"
+                    viewBox="0 0 18 18"
+                    fill="currentColor"
+                    aria-hidden="true"
+                  >
+                    <path class="pause-icon" d="M4 3h3.5v12H4zM10.5 3H14v12h-3.5z" />
+                    <path class="play-icon" d="M4 2v14l11-7z" />
+                  </svg>
+                </button>
+                <button
+                  id="replay"
+                  aria-label="Replay simulation"
+                  title="Replay simulation"
+                >
+                  <svg
+                    width="18"
+                    height="18"
+                    viewBox="0 0 20 20"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.8"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M3 9a7 7 0 1 1 1.4 5.4M3 4v5h5" />
+                  </svg>
                 </button>
               </div>
             </div>
-          </section>
-        </div>
+            <div class="plot">
+              <span class="chart-label">Latency <span>by start time</span> (ms)</span>
+              <span class="live-count" aria-hidden="true"></span>
+              <input
+                type="range"
+                min="0"
+                max="5000"
+                step="10"
+                value="0"
+                id="scrub"
+                aria-label="Inspect simulation time"
+                title="Drag to inspect requests"
+                hidden
+              />
+              <svg
+                id="chart"
+                viewBox="0 0 1000 80"
+                preserveAspectRatio="none"
+                aria-labelledby="plot-title"
+                role="img"
+              >
+                <title id="plot-title">
+                  Request latency by start time. A one-second stall delays 100 requests.
+                </title>
+                <defs>
+                  <linearGradient id="shade" x2="0" y2="1">
+                    <stop stop-color="#ffb434" stop-opacity=".45" />
+                    <stop offset="1" stop-color="#ffb434" stop-opacity="0" />
+                  </linearGradient>
+                </defs>
+                <path
+                  class="grid"
+                  d="M0 5H1000M0 40H1000M0 75H1000M1 0V80M200 0V80M400 0V80M600 0V80M800 0V80M999 0V80"
+                />
+                <rect id="stall-area" x="400" y="0" width="200" height="80" />
+                <path id="area" fill="url(#shade)" d="M400 5L600 75H400Z" />
+                <path
+                  id="trace"
+                  fill="none"
+                  vector-effect="non-scaling-stroke"
+                  d="M0 75H398M400 5L600 75H1000"
+                />
+                <path id="cursor" d="M0 0V80 M-4 0H4" vector-effect="non-scaling-stroke" />
+              </svg>
+              <div class="axis" aria-hidden="true">
+                <span>0 s</span><span>1 s</span><span>2 s</span><span>3 s</span
+                ><span>4 s</span><span>5 s</span>
+              </div>
+            </div>
+          </div>
+          <div class="caption">
+            <p id="insight">
+              The schedule keeps running through the stall. All 500 requests start and 100
+              have to wait.
+            </p>
+            <a href="#measure">How it measures <span aria-hidden="true">↓</span></a>
+          </div>
+        </section>
       </div>
-      <section class="jobs" id="jobs" aria-labelledby="jobs-heading">
-        <div class="wrap">
+
+      <section class="wrap section" id="install" aria-labelledby="install-heading">
+        <div class="guide">
+          <div class="guide-head">
+            <p class="category">Install</p>
+            <h2 id="install-heading">One command.<br />One local check.</h2>
+            <p>
+              Run the demo in your terminal. It starts a temporary server on loopback, sends
+              one <code>GET /health</code> and shuts the server down.
+            </p>
+            <a class="doclink" href="#report"
+              >Read a sample report <span aria-hidden="true">↓</span></a
+            ><br />
+            <a
+              class="doclink"
+              href="https://github.com/givtaj/rusta-pitest/blob/v0.1.0-alpha.12/README.md#check-your-own-api"
+              >Check your own API <span aria-hidden="true">↗</span></a
+            >
+          </div>
+          <div class="inspector">
+            <fieldset class="commands tabs">
+              <legend class="sr">Choose how to install</legend>
+              <input type="radio" name="via" id="via-docker" checked /><label
+                for="via-docker"
+                >Docker</label
+              ><input type="radio" name="via" id="via-mac" /><label for="via-mac"
+                >macOS</label
+              ><input type="radio" name="via" id="via-linux" /><label for="via-linux"
+                >Linux</label
+              ><input type="radio" name="via" id="via-cargo" /><label for="via-cargo"
+                >Cargo</label
+              >
+              <div class="tab-panel" id="panel-docker">
+                <div class="code-head">
+                  <span>Docker</span
+                  ><button type="button" data-copy="code-docker">Copy</button>
+                </div>
+                <pre
+                  class="command"
+                ><code id="code-docker">docker run --rm ghcr.io/givtaj/rusta-pitest:0.1.0-alpha.12 demo</code></pre>
+                <p class="tab-note">
+                  The alpha.12 image for Linux x86_64 and arm64, built from the release tag.
+                  <a href="https://github.com/givtaj/rusta-pitest/blob/main/docs/docker.md"
+                    >Docker guide</a
+                  >
+                  covers reaching your own service and saving reports.
+                </p>
+              </div>
+              <div class="tab-panel" id="panel-mac">
+                <div class="code-head">
+                  <span>macOS · Apple silicon</span
+                  ><button type="button" data-copy="code-mac">Copy</button>
+                </div>
+                <pre
+                  class="command"
+                ><code id="code-mac">A=rusta-pitest-v0.1.0-alpha.12-aarch64-apple-darwin
+B=https://github.com/givtaj/rusta-pitest/releases/download/v0.1.0-alpha.12
+curl -fsSL -O "$B/$A.tar.gz" -O "$B/SHA256SUMS" &amp;&amp;
+  grep "$A" SHA256SUMS | shasum -a 256 -c - &amp;&amp;
+  tar -xzf "$A.tar.gz" &amp;&amp; cd "$A" &amp;&amp;
+  ./rusta-pitest demo</code></pre>
+                <p class="tab-note">
+                  Use an empty folder. This downloads alpha.12, stops if the SHA-256 does
+                  not match, then runs the demo. The binary is not signed or notarized.
+                  <a
+                    href="https://github.com/givtaj/rusta-pitest/blob/v0.1.0-alpha.12/README.md#install-the-alpha"
+                    >Manual steps</a
+                  >
+                </p>
+              </div>
+              <div class="tab-panel" id="panel-linux">
+                <div class="code-head">
+                  <span>Linux · x86_64</span
+                  ><button type="button" data-copy="code-linux">Copy</button>
+                </div>
+                <pre
+                  class="command"
+                ><code id="code-linux">A=rusta-pitest-v0.1.0-alpha.12-x86_64-unknown-linux-gnu
+B=https://github.com/givtaj/rusta-pitest/releases/download/v0.1.0-alpha.12
+curl -fsSL -O "$B/$A.tar.gz" -O "$B/SHA256SUMS" &amp;&amp;
+  grep "$A" SHA256SUMS | sha256sum -c - &amp;&amp;
+  tar -xzf "$A.tar.gz" &amp;&amp; cd "$A" &amp;&amp;
+  ./rusta-pitest demo</code></pre>
+                <p class="tab-note">
+                  Use an empty folder. This downloads alpha.12, stops if the SHA-256 does
+                  not match, then runs the demo. Needs Ubuntu 24.04 or a compatible glibc.
+                  <a
+                    href="https://github.com/givtaj/rusta-pitest/blob/v0.1.0-alpha.12/README.md#install-the-alpha"
+                    >Manual steps</a
+                  >
+                </p>
+              </div>
+              <div class="tab-panel" id="panel-cargo">
+                <div class="code-head">
+                  <span>Cargo</span
+                  ><button type="button" data-copy="code-cargo">Copy</button>
+                </div>
+                <pre class="command"><code id="code-cargo">cargo install --locked \
+  --git https://github.com/givtaj/rusta-pitest.git \
+  --tag v0.1.0-alpha.12 rusta-pitest &amp;&amp;
+  rusta-pitest demo</code></pre>
+                <p class="tab-note">
+                  Builds alpha.12 from source with a current stable Rust toolchain and
+                  requires Cargo’s bin directory on your PATH.
+                </p>
+              </div>
+            </fieldset>
+
+            <div class="expected" id="code-hero">
+              <div class="code-head">
+                <span id="demo-title">Expected output</span
+                ><span id="demo-exit">exit 0</span>
+              </div>
+              <pre><code id="demo-output"><b class="ok">PASS</b> — GET /health returned 200 (expected 200)</code></pre>
+              <label class="stall"
+                ><input type="checkbox" id="expect" role="switch" disabled /><span></span
+                >Expect 204 instead</label
+              >
+              <p class="tab-note" id="demo-note" aria-live="polite">
+                The server always returns 200. Change the expectation to see a failed
+                assertion.
+              </p>
+              <noscript
+                >Add <code>--expect-status 204</code> to the demo command. You’ll get FAIL
+                and exit 1.</noscript
+              >
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="band" id="jobs" aria-labelledby="jobs-heading">
+        <div class="wrap section">
+          <p class="category">What it does</p>
           <h2 id="jobs-heading">Three jobs, one binary.</h2>
           <ul class="job-list">
             <li>
-              <p class="category">Check</p>
-              <h3>Is the response right?</h3>
+              <div class="icon">
+                <svg viewBox="0 0 32 32" aria-hidden="true">
+                  <path d="M5 5h22v22H5zM10 16l4 4 8-9" />
+                </svg>
+              </div>
+              <h3>HTTP checks</h3>
               <p>
-                Assert the status of any endpoint, or the fields each user is
-                supposed to see. That catches a 200 that carries another
-                account’s data.
+                Assert a status code on a GET or POST. In a workload, check the exact fields
+                each user should see.
               </p>
               <pre><code>rusta-pitest get "$API_URL" \
   --expect-status 200</code></pre>
             </li>
             <li>
-              <p class="category">Contract</p>
-              <h3>Does it match the spec?</h3>
+              <div class="icon">
+                <svg viewBox="0 0 32 32" aria-hidden="true">
+                  <path
+                    d="M12 4c-9 0 0 12-9 12 9 0 0 12 9 12M20 4c9 0 0 12 9 12-9 0 0 12-9 12M14 16h4"
+                  />
+                </svg>
+              </div>
+              <h3>OpenAPI contracts</h3>
               <p>
-                Generate a suite from your OpenAPI 3.1 file and preview it
-                without sending anything. Then run the GET and HEAD operations
-                you pick.
+                Generate and preview a suite from OpenAPI 3.1 without sending traffic.
+                Choose GET and HEAD operations to execute.
               </p>
               <pre><code>rusta-pitest openapi generate api.yaml \
   --out api.suite.json
 rusta-pitest suite run api.suite.json</code></pre>
             </li>
             <li>
-              <p class="category">Load</p>
-              <h3>How fast under load?</h3>
+              <div class="icon">
+                <svg viewBox="0 0 32 32" aria-hidden="true">
+                  <path d="M4 26V15M12 26V9M20 26V17M28 26V4" />
+                </svg>
+              </div>
+              <h3>Load tests</h3>
               <p>
-                Start requests on a fixed schedule and read latency percentiles
-                that include server stalls. Authored workloads add request
-                mixes, phases and thresholds that fail the run.
+                Schedule a fixed rate and measure latency. For mixed traffic, write a
+                workload with phases and failure thresholds.
               </p>
               <pre><code>rusta-pitest get "$API_URL" \
   --rate 50 --duration-secs 30 \
@@ -130,150 +452,195 @@ rusta-pitest suite run api.suite.json</code></pre>
           </ul>
         </div>
       </section>
-      <section class="measure" id="measure" aria-labelledby="measure-heading">
-        <div class="wrap guide">
+
+      <section id="measure" class="wrap section" aria-labelledby="measure-heading">
+        <div class="guide">
           <div class="guide-head">
             <p class="category">How it measures</p>
-            <h2 id="measure-heading">Load numbers you can defend.</h2>
+            <h2 id="measure-heading">Where did the<br />second go?</h2>
             <p>
-              A closed-loop load test waits for each response before it sends
-              the next request. When the server stalls, it sends less, records
-              a few slow samples and reports a calm p99. With
-              <code>--rate</code>, rusta-pitest keeps to its schedule instead,
-              counts every request, and tells you when the limit was your
-              machine rather than your API.
+              The service freezes from 2 to 3 seconds. A single client waits for its reply,
+              so it stops offering work. Just one slow sample makes it into the results. The
+              99th percentile misses it. This gap in sampling is called
+              <strong>coordinated omission</strong>.
+            </p>
+            <p>
+              With <code>--rate</code>, each request gets its own start time. The same
+              freeze now delays 100 responses.
+            </p>
+            <a class="doclink" href="#simulation"
+              >Compare the two modes <span aria-hidden="true">↑</span></a
+            >
+          </div>
+          <div class="comparison">
+            <p class="label">Simulation · 5 seconds with a 1 s stall</p>
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Schedule</th>
+                  <th scope="col">Closed loop</th>
+                  <th scope="col">Fixed rate</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <th scope="row">Setting</th>
+                  <td>1 client</td>
+                  <td>100 req/s</td>
+                </tr>
+                <tr>
+                  <th scope="row">Offered</th>
+                  <td>400</td>
+                  <td>500</td>
+                </tr>
+                <tr>
+                  <th scope="row">Started</th>
+                  <td>400</td>
+                  <td>500</td>
+                </tr>
+                <tr>
+                  <th scope="row">Delayed</th>
+                  <td>1</td>
+                  <td>100</td>
+                </tr>
+                <tr class="accent">
+                  <th scope="row">p99 latency</th>
+                  <td>10 ms</td>
+                  <td>960 ms</td>
+                </tr>
+                <tr>
+                  <th scope="row">Maximum</th>
+                  <td>1,010 ms</td>
+                  <td>1,010 ms</td>
+                </tr>
+              </tbody>
+            </table>
+            <p class="tab-note">
+              Synthetic example only. Each response takes 10 ms plus any wait for the
+              service to resume. All requests start on time and succeed. Without the stall,
+              both modes start 500 requests at 10 ms each.
+            </p>
+            <details>
+              <summary>How to read the chart</summary>
+              <p>
+                Each sample shows time from start to completion, plotted at its start time.
+                A gap means no new starts. Held requests resume together. The p99 is the
+                value at rank 99% of the sorted samples, rounded up.
+              </p>
+              <p>
+                Drag the playhead or focus the chart and use the arrow keys to inspect a
+                moment. The animation stretches travel time and samples the starts for
+                visibility. Each lit dot on the service is one held request. Totals cover
+                the whole five seconds. The browser sends no traffic to a target.
+              </p>
+            </details>
+          </div>
+        </div>
+        <div class="guide recorded">
+          <div class="guide-head">
+            <p class="category">Recorded run · alpha.12</p>
+            <h3>What if the client falls behind?</h3>
+            <p>
+              This time the <strong>client</strong> paused for half a second on purpose. All
+              30 requests that started passed. The other 10 missed their start window, so
+              the run couldn’t judge the server.
             </p>
             <a
               class="doclink"
               href="https://github.com/givtaj/rusta-pitest/blob/v0.1.0-alpha.12/docs/releases/v0.1.0-alpha.12.md"
-              >Try a fixed-rate run on loopback</a
+              >Try a fixed-rate run on loopback <span aria-hidden="true">↗</span></a
             >
           </div>
           <div class="inspector terminal" role="group" aria-labelledby="measure-demo-title">
             <div class="bar">
-              <span class="terminalmark" aria-hidden="true">›_</span>
-              <h3 id="measure-demo-title">An inconclusive run</h3>
-              <span class="bar-meta">Recorded</span>
+              <span class="prompt">›_</span>
+              <h3 id="measure-demo-title">Client scheduling</h3>
+              <span class="meta">Excerpt</span>
             </div>
-            <div class="panel">
-              <pre class="session"><code><span class="prompt">$</span> rusta-pitest get http://127.0.0.1:8000/ --rate 20 --duration-secs 2
+            <pre><code><span class="prompt">$</span> rusta-pitest get http://127.0.0.1:8000/ --rate 20 --duration-secs 2
+
 Offered: 40 | Started: 30 | Unsent: 10
 Passed: 30 | Failed: 0 | Cancelled: 0
-Outcomes: passed=30, scheduler_late=10
-The client, not the target, fell behind its schedule, so the target was not judged.
-<b class="warn">Verdict: INCONCLUSIVE</b>
-<span class="prompt">exit 3</span></code></pre>
-              <div class="report-foot">
-                <span>Excerpt, latency lines left out, from an alpha.12 run
-                  against a loopback server, with the client paused for half a
-                  second on purpose.</span>
-              </div>
+Outcomes: passed=30, scheduler_late=10</code></pre>
+            <div class="report-foot">
+              <strong class="accent">INCONCLUSIVE</strong><code>exit 3</code>
             </div>
           </div>
         </div>
-        <div class="wrap">
-          <ul class="principles">
+        <details class="limits">
+          <summary>Measurement details and limits</summary>
+          <ul>
             <li>
-              <h3>Requests start on schedule.</h3>
-              <p>
-                With <code>--rate</code>, requests start at fixed times instead
-                of waiting for the previous response, so a stall shows up in
-                p99 instead of disappearing.
-              </p>
+              One machine generates the load. The CLI accepts 1–2,000 requests per second
+              with <code>--rate</code>. What you can sustain depends on the machine and
+              target.
             </li>
             <li>
-              <h3>Every request is accounted for.</h3>
-              <p>
-                Offered equals started plus unsent, and each unsent request
-                carries its reason. Failed requests are counted, timed and
-                reported, never dropped from the numbers.
-              </p>
+              Fixed rate allows up to 128 requests in flight. On-time offers that find their
+              slot busy count as unsent and fail the run. Offers that miss the 20 ms start
+              allowance count as <code>scheduler_late</code>. If that’s the only problem,
+              the verdict is inconclusive. Lower the rate and repeat.
             </li>
             <li>
-              <h3>Your machine is not blamed on your API.</h3>
-              <p>
-                If the only problem was that this machine could not start
-                requests on time, the run is inconclusive and exits 3, neither
-                a pass nor a fail. Lower the rate and run it again.
-              </p>
+              Offered equals started plus unsent. Latency includes completed failures and
+              measures time from actual start through the response body and assertions or
+              failure. Start lag is separate. Unsent and cancelled requests supply no
+              latency sample.
             </li>
             <li>
-              <h3>Checked against known servers.</h3>
-              <p>
-                Tests run on every change, on Linux and macOS, against loopback
-                servers of known behaviour. At 1,000 requests a second 99.9%
-                must start, 95% within 10 ms of schedule. A 20 ms delay must
-                read as 20 ms, and a one-second freeze must show in the p99 of
-                a 100-a-second fixed-rate run.
-              </p>
+              The CLI uses an HDR histogram with three significant digits, HTTP/1.1 and no
+              retries, redirects or proxies. Direct runs have no warmup, so initial
+              connections count.
+            </li>
+            <li>
+              <a
+                href="https://github.com/givtaj/rusta-pitest/blob/v0.1.0-alpha.12/docs/releases/v0.1.0-alpha.12.md#how-the-numbers-are-checked"
+                >Calibration tests</a
+              >
+              check start lag, known delays and a one-second freeze on loopback.
             </li>
           </ul>
-          <div class="limits">
-            <h3>What it does not do</h3>
-            <ul>
-              <li>
-                Load comes from one machine. <code>--rate</code> accepts up to
-                2,000 requests a second, which is not a promise that your
-                machine can sustain it.
-              </li>
-              <li>
-                <code>--rate</code> holds at most 128 requests in flight. An
-                offer that finds no free slot is counted as unsent and fails
-                the run; it is never queued.
-              </li>
-              <li>HTTP/1.1 only, with no retries, redirects or proxies.</li>
-              <li>
-                Percentiles come from an HDR histogram with three significant
-                digits.
-              </li>
-              <li>
-                There is no warmup for <code>get</code>, <code>post</code> or
-                <code>target</code>, so connection setup counts in the first
-                requests.
-              </li>
-            </ul>
-          </div>
-        </div>
+        </details>
       </section>
-      <section class="wrap guide" id="report" aria-labelledby="report-heading">
-        <div class="guide-head">
-          <p class="category">Sample report</p>
-          <h2 id="report-heading">HTTP 200. Wrong tenant.</h2>
-          <p>
-            The sample API returned a valid response for a different account.
-            A status check alone would have passed it. rusta-pitest caught it
-            by checking the tenant IDs the reader was supposed to see.
-          </p>
-          <p class="provenance">
-            These three reports were recorded with alpha.12 on a synthetic
-            localhost API. Switching reports sends no requests.
-          </p>
-          <a
-            class="doclink"
-            href="https://github.com/givtaj/rusta-pitest/blob/v0.1.0-alpha.12/docs/workloads.md#private-actor-fixtures"
-            >Reproduce the tenant check</a
-          >
-        </div>
+
+      <section class="band" id="report" aria-labelledby="report-heading">
+        <div class="wrap section guide">
+          <div class="guide-head">
+            <p class="category">Sample report</p>
+            <h2 id="report-heading">HTTP 200.<br /><em>Wrong tenant.</em></h2>
+            <p>
+              The response has the right shape. Does it belong to the right account? The
+              reader’s <code>equals_set</code> check compares the tenant IDs, in any order.
+            </p>
+            <p class="tab-note">
+              Recorded on loopback with alpha.12 for macOS arm64. IDs shown here come from
+              the synthetic fixture. The JSON omits private values. Switching reports sends
+              no traffic.
+            </p>
+            <a
+              class="doclink"
+              href="https://github.com/givtaj/rusta-pitest/blob/v0.1.0-alpha.12/docs/workloads.md#private-actor-fixtures"
+              >Reproduce the tenant check <span aria-hidden="true">↗</span></a
+            >
+          </div>
+
           <div class="inspector" role="group" aria-labelledby="report-title">
             <div class="bar">
-              <span class="terminalmark" aria-hidden="true">›_</span>
+              <span class="prompt" aria-hidden="true">›_</span>
               <h3 id="report-title">Report viewer</h3>
               <span class="bar-meta">RECORDED</span>
             </div>
             <div class="panel">
-              <fieldset class="switcher">
+              <fieldset class="switcher" disabled>
                 <legend class="sr">Select a recorded outcome</legend>
                 <label
-                  ><input
-                    type="radio"
-                    name="outcome"
-                    value="fail"
-                    checked
-                  /><span>Measured fail</span></label
+                  ><input type="radio" name="outcome" value="fail" checked /><span
+                    ><b>Measured </b>fail</span
+                  ></label
                 >
                 <label
                   ><input type="radio" name="outcome" value="pass" /><span
-                    >Measured pass</span
+                    ><b>Measured </b>pass</span
                   ></label
                 >
                 <label
@@ -308,129 +675,68 @@ The client, not the target, fell behind its schedule, so the target was not judg
                     <dd id="third-value">Mismatch</dd>
                   </div>
                 </dl>
+                <div class="fixture-ids">
+                  <code id="expected-ids">Expected [101, 202]</code>
+                  <code id="received-ids">Received [303]</code>
+                </div>
                 <p class="reason" id="reason">
-                  The returned tenant IDs differ from the reader’s expected set.
+                  The response belongs to a different account. The report records
+                  response_field_mismatch.
                 </p>
               </div>
+              <details class="reproduce">
+                <summary>Show CLI command</summary>
+                <p id="fixture">
+                  Start the documented local fixture and set the example environment
+                  variables. Use the bob cookie with the original expected IDs.
+                </p>
+                <pre><code id="report-command">RUSTA_DEMO_CASE_COOKIE='session=bob' ./rusta-pitest workload run examples/actor-fixtures.json \
+  --execute --base-url http://127.0.0.1:8001 --operation read</code></pre>
+              </details>
               <div class="report-foot">
                 <span>workload · schema v2</span
-                ><a id="raw" href="reports/fail.json">View report JSON</a>
+                ><a id="raw" href="reports/fail.json">View JSON ↗</a>
+                <a id="download" href="reports/fail.json" download>Download JSON ↓</a>
               </div>
+              <noscript
+                >Other recordings: <a href="reports/pass.json">Pass</a> ·
+                <a href="reports/preview.json">Preview</a></noscript
+              >
             </div>
           </div>
-      </section>
-      <section class="install" id="install" aria-labelledby="install-heading">
-        <div class="wrap guide">
-          <div class="guide-head">
-            <p class="category">Install</p>
-            <h2 id="install-heading">Run the demo in one paste.</h2>
-            <p>
-              Pick how you want to run it. Each block ends with the demo, which
-              sends one request to a temporary server on your own machine.
-            </p>
-            <ol class="steps">
-              <li><strong>Run the demo.</strong> You should see a PASS line.</li>
-              <li>
-                <strong>Break it on purpose.</strong> Add
-                <code>--expect-status 204</code> and the run fails with exit
-                code 1.
-              </li>
-              <li>
-                <strong>Point it at your API.</strong>
-                <a href="https://github.com/givtaj/rusta-pitest/blob/v0.1.0-alpha.12/README.md#check-your-own-api"
-                  >Check your own endpoint</a
-                >
-                with the same assertion.
-              </li>
-            </ol>
-          </div>
-          <fieldset class="commands tabs">
-            <legend class="sr">Choose how to install</legend>
-            <input type="radio" name="via" id="via-docker" checked /><label
-              for="via-docker"
-              >Docker</label
-            ><input type="radio" name="via" id="via-mac" /><label for="via-mac"
-              >macOS</label
-            ><input type="radio" name="via" id="via-linux" /><label
-              for="via-linux"
-              >Linux</label
-            ><input type="radio" name="via" id="via-cargo" /><label
-              for="via-cargo"
-              >Cargo</label
-            >
-            <div class="tab-panel" id="panel-docker">
-              <div class="code-head">
-                <span>Docker</span
-                ><button type="button" data-copy="code-docker">Copy</button>
-              </div>
-              <pre class="command"><code id="code-docker">docker run --rm ghcr.io/givtaj/rusta-pitest:0.1.0-alpha.12 demo</code></pre>
-              <p class="tab-note">The alpha.12 image for Linux x86_64 and arm64, built from the release tag. <a href="https://github.com/givtaj/rusta-pitest/blob/main/docs/docker.md">Docker guide</a> covers reaching your own service and saving reports.</p>
-            </div>
-            <div class="tab-panel" id="panel-mac">
-              <div class="code-head">
-                <span>macOS · Apple silicon</span
-                ><button type="button" data-copy="code-mac">Copy</button>
-              </div>
-              <pre class="command"><code id="code-mac">A=rusta-pitest-v0.1.0-alpha.12-aarch64-apple-darwin
-B=https://github.com/givtaj/rusta-pitest/releases/download/v0.1.0-alpha.12
-curl -fsSL -O "$B/$A.tar.gz" -O "$B/SHA256SUMS" &amp;&amp;
-  grep "$A" SHA256SUMS | shasum -a 256 -c - &amp;&amp;
-  tar -xzf "$A.tar.gz" &amp;&amp; cd "$A" &amp;&amp;
-  ./rusta-pitest demo</code></pre>
-              <p class="tab-note">Downloads alpha.12, stops if the SHA-256 does not match, then runs the demo. The binary is not signed or notarized. <a href="https://github.com/givtaj/rusta-pitest/blob/v0.1.0-alpha.12/README.md#install-the-alpha">Manual steps</a></p>
-            </div>
-            <div class="tab-panel" id="panel-linux">
-              <div class="code-head">
-                <span>Linux · x86_64</span
-                ><button type="button" data-copy="code-linux">Copy</button>
-              </div>
-              <pre class="command"><code id="code-linux">A=rusta-pitest-v0.1.0-alpha.12-x86_64-unknown-linux-gnu
-B=https://github.com/givtaj/rusta-pitest/releases/download/v0.1.0-alpha.12
-curl -fsSL -O "$B/$A.tar.gz" -O "$B/SHA256SUMS" &amp;&amp;
-  grep "$A" SHA256SUMS | sha256sum -c - &amp;&amp;
-  tar -xzf "$A.tar.gz" &amp;&amp; cd "$A" &amp;&amp;
-  ./rusta-pitest demo</code></pre>
-              <p class="tab-note">Downloads alpha.12, stops if the SHA-256 does not match, then runs the demo. Needs Ubuntu 24.04 or a compatible glibc. <a href="https://github.com/givtaj/rusta-pitest/blob/v0.1.0-alpha.12/README.md#install-the-alpha">Manual steps</a></p>
-            </div>
-            <div class="tab-panel" id="panel-cargo">
-              <div class="code-head">
-                <span>Cargo</span
-                ><button type="button" data-copy="code-cargo">Copy</button>
-              </div>
-              <pre class="command"><code id="code-cargo">cargo install --locked \
-  --git https://github.com/givtaj/rusta-pitest.git \
-  --tag v0.1.0-alpha.12 rusta-pitest &amp;&amp;
-  rusta-pitest demo</code></pre>
-              <p class="tab-note">Builds alpha.12 from source with a current stable Rust toolchain and puts <code>rusta-pitest</code> on your PATH.</p>
-            </div>
-            <span id="copy-status" class="sr" role="status"></span>
-          </fieldset>
         </div>
       </section>
+
       <section class="guides" aria-labelledby="guides-heading">
-        <div class="wrap">
+        <div class="wrap section">
           <h2 id="guides-heading">Next steps</h2>
           <ul class="resource-list">
             <li>
-              <a href="https://github.com/givtaj/rusta-pitest/blob/v0.1.0-alpha.12/README.md#check-your-own-api">Check your own API</a>
+              <a
+                href="https://github.com/givtaj/rusta-pitest/blob/v0.1.0-alpha.12/README.md#check-your-own-api"
+                >Check your own API</a
+              >
               <p>
-                Check a GET response, or use the wizard for a custom POST. It
-                asks before it sends anything that writes.
+                Check a GET response, or use the wizard for a custom POST. It asks before it
+                sends anything that writes.
               </p>
             </li>
             <li>
-              <a href="https://github.com/givtaj/rusta-pitest/blob/v0.1.0-alpha.12/docs/workloads.md">Write a workload</a>
+              <a
+                href="https://github.com/givtaj/rusta-pitest/blob/v0.1.0-alpha.12/docs/workloads.md"
+                >Write a workload</a
+              >
               <p>
-                Describe users, a request mix and latency thresholds, then
-                preview the plan before any request leaves your machine.
+                Describe users, a request mix and latency thresholds, then preview the plan
+                before any request leaves your machine.
               </p>
             </li>
             <li>
-              <a href="https://github.com/givtaj/rusta-pitest/blob/v0.1.0-alpha.12/docs/json-reports.md">Read a JSON report</a>
-              <p>
-                Identify the report kind and schema version before evaluating
-                results.
-              </p>
+              <a
+                href="https://github.com/givtaj/rusta-pitest/blob/v0.1.0-alpha.12/docs/json-reports.md"
+                >Read a JSON report</a
+              >
+              <p>Identify the report kind and schema version before evaluating results.</p>
             </li>
           </ul>
         </div>
@@ -439,17 +745,17 @@ curl -fsSL -O "$B/$A.tar.gz" -O "$B/SHA256SUMS" &amp;&amp;
         <div>
           <h2 id="status-heading">What to expect from an alpha</h2>
           <p>
-            CLI options and report schemas can still change between releases.
-            Binaries exist for macOS on Apple silicon and Linux x86_64, and the
-            macOS binary is not signed or notarized. Generated OpenAPI suites
-            run GET and HEAD operations only. Load comes from one machine, with
-            no automatic retries.
+            CLI options and report schemas can still change between releases. Binaries exist
+            for macOS on Apple silicon and Linux x86_64, and the macOS binary is not signed
+            or notarized. Generated OpenAPI suites run GET and HEAD operations only. Load
+            comes from one machine, with no automatic retries.
           </p>
         </div>
         <div class="feedback">
           <h2>Tried it? Tell us what broke.</h2>
           <p>
-            One report from a real API changes what gets built next.
+            Share a minimal example with synthetic data. Leave out credentials and private
+            URLs.
           </p>
           <div class="actions">
             <a
@@ -463,11 +769,18 @@ curl -fsSL -O "$B/$A.tar.gz" -O "$B/SHA256SUMS" &amp;&amp;
         </div>
       </section>
     </main>
+    <span id="copy-status" class="sr" role="status"></span>
     <footer>
       <div class="wrap">
-        <span class="foot-brand">rusta-pitest</span><span>Apache 2.0</span
-        ><a href="https://github.com/givtaj/rusta-pitest/blob/v0.1.0-alpha.12/CONTRIBUTING.md">Contribute</a
-        ><a href="https://github.com/givtaj/rusta-pitest/releases/tag/v0.1.0-alpha.12">Release notes</a>
+        <span class="foot-brand brand"
+          ><img src="mark.svg" width="32" height="28" alt="" />rusta-pitest</span
+        ><span>Apache 2.0</span
+        ><a
+          href="https://github.com/givtaj/rusta-pitest/blob/v0.1.0-alpha.12/CONTRIBUTING.md"
+          >Contribute</a
+        ><a href="https://github.com/givtaj/rusta-pitest/releases/tag/v0.1.0-alpha.12"
+          >alpha.12 notes</a
+        >
       </div>
     </footer>
   </body>
