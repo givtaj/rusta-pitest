@@ -13,9 +13,40 @@ python3 website/preview.py
 Open <http://127.0.0.1:43879/>. The server listens on loopback only.
 
 The page's Content-Security-Policy allows scripts, styles, fonts and images
-from the site itself and nothing else, so keep styles in `dist/style.css` and
-scripts in `dist/viewer.js`. Inline `style` attributes and inline scripts are
-blocked.
+from the site itself. Keep styles and scripts in local files. Inline scripts,
+inline styles and network connections are blocked. The report inspector uses
+the recorded outcomes in `dist/viewer.js` and ordinary links to the original
+JSON files. Selecting a result never fetches a report.
+
+## Check the website
+
+Run the deterministic simulation tests from the repository root with Node.js.
+
+```sh
+node --test website/tests/model.test.js
+```
+
+The five-second example in `dist/model.js` is synthetic. Requests start
+on time, take 10 ms after any hold and always succeed. With the optional
+freeze from 2 to 3 seconds, one waiting worker starts 400 requests and
+records one delayed response. A fixed schedule of 100 requests per second
+starts 500 requests and records 100 delays. The 128 available slots suffice.
+The model uses nearest-rank p99. Keep the static comparison in
+`dist/index.html` in sync with those assumptions.
+
+`dist/flow.js` projects the scene onto a 2D canvas without WebGL. Moving
+highlights sample the starts with stretched travel time. The points on the
+service count all held requests. `dist/viewer.js` controls playback and the
+latency chart. With reduced motion the scene starts paused during the stall.
+Inspect the same instant in both modes by dragging the playhead or using
+the arrow keys. The recorded client pause below the table is a separate
+alpha.12 run.
+
+Check mobile and desktop navigation, both stall settings, playback, keyboard
+focus, and the static summary with scripts disabled. Toggle the expected
+status and copy each install command. Open and download all three report
+files, then compare their verdicts with the inspector. Check the console
+for policy violations and verify that the simulation makes no network calls.
 
 ## Deploy
 
@@ -27,8 +58,8 @@ Workers scripts) and `CLOUDFLARE_ACCOUNT_ID`.
 
 ## When a release ships
 
-Update the release tag in the hero, the install blocks, the documentation
+Update the release tag in the header, the install blocks, the documentation
 links and the footer of `dist/index.html`. Deploy only after the release's
 archives and its container image are published, since the page links to both.
 The three files under `dist/reports/` were recorded with alpha.12; replace them
-and the note beside the report viewer when you record new ones.
+and update the provenance note, commands and inspector values when you record new ones.
