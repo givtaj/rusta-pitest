@@ -27,10 +27,12 @@ const MAX_PLAN_BYTES: u64 = 1024 * 1024;
 const MAX_OFFERS: u64 = 1_000_000;
 const MAX_SERIES: usize = 512;
 const MAX_PREPARED_PAIRS: usize = 512;
-/// The highest accepted arrival rate per group. A real-time test runs the
-/// scheduler alone at this rate, with the HTTP call replaced by a stub, and
-/// requires one of three one-second attempts to start every offer within the
-/// default allowance. It is not a claim about any target or about HTTP work.
+/// The highest accepted arrival rate per group. Real-time tests check it: a
+/// unit test runs the scheduler alone at this rate with the HTTP call replaced
+/// by a stub, and tests/calibration.rs sends real requests at this rate to a
+/// loopback server through `workload run` and `--rate`, requiring 99.9% of
+/// offers to start within its start-lag bounds. That file also fails if this
+/// value rises above the rate it tests. It is not a claim about any target.
 pub(crate) const MAX_RATE: u32 = 2_000;
 /// A fixed-rate trial's drain bound is its HTTP timeout plus this margin, so
 /// every admitted request ends under its own timeout first.

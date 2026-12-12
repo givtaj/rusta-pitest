@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- The 2,000 arrivals/second ceiling for workload groups and `--rate` is now
+  checked with real requests: calibration tests send 2,000 requests/second for
+  5 seconds to a loopback server through `workload run` and `--rate`, and
+  require at least 99.9% of offers to start within the start-lag bounds. A
+  test fails if the accepted ceiling rises above the rate these tests send.
+  Before, only the scheduler with a stubbed HTTP call was checked at that rate.
+
 ## 0.1.0-alpha.12 — Accurate load measurement
 
 - `get`, `post`, and `target` accept `--rate PER_SEC` (1 to 2,000) with

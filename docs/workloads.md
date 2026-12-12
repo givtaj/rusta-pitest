@@ -398,12 +398,14 @@ steps, 64 children per sequence, 512 prepared actor/request pairs, 512 metric
 series, and 1,000,000 offered child requests. Global capacity is at most 256;
 group capacity cannot exceed its actor count. A phase is at most one hour,
 total duration at most 24 hours, and rates at most 2000 arrivals/second/group.
-That ceiling is the highest rate the test suite checks in real time: with the
-HTTP call replaced by a stub, a debug build must start every offer at 2000/s
-within the default allowance in one of three one-second attempts. Short
-release runs on one machine also left no offer late at 10,000/s against a
-loopback server, but the suite cannot show that on shared CI runners, so plans
-cannot ask for it.
+That ceiling is the highest rate the test suite checks in real time. A debug
+build sends real requests to a loopback server at 2000/s for 5 seconds, through
+both `workload run` and `--rate`, and must start at least 99.9% of the offers
+with start lag at most 10 ms at p95 and 50 ms at p99. A second test runs the
+scheduler alone at 2000/s with the HTTP call stubbed. The suite fails if the
+accepted ceiling rises above the rate it tests. Short release runs on one
+machine also left no offer late at 10,000/s against a loopback server, but the
+suite cannot show that on shared CI runners, so plans cannot ask for it.
 Timeout/drain limits are 1–300000 ms; the start-lag allowance is 1–60000 ms.
 None of the accepted bounds, including the rate ceiling, is a verified service
 or generator capacity claim.

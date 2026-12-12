@@ -316,14 +316,16 @@ fn describe(output: &Output) -> String {
 ///
 /// `max_start_lag_ms` is 1000, not the default 20, so that a brief pause of the
 /// test host costs start lag, not offers. The offer tests check that every
-/// offer starts, and the 1,000 rps test bounds start lag separately.
+/// offer starts, and the 1,000 rps and ceiling tests bound start lag
+/// separately.
 ///
 /// A pause can still cost offers another way. Offers take the group's actors
 /// in turn, so a catch-up burst of more than `actors` offers comes round to an
 /// actor that may still be busy, and that offer is unsent as `scheduler_late`.
 /// The 100 offers/s tests therefore use 128 actors, which covers the largest
-/// burst the 1 s allowance permits (100 offers). The 1,000 rps test is at the
-/// plan maximum of 128 actors, so a pause from about 130 ms may cost it offers.
+/// burst the 1 s allowance permits (100 offers). The 1,000 rps and ceiling
+/// tests are at the plan maximum of 128 actors, so a pause from about 130 ms
+/// (65 ms at the ceiling) may cost them offers.
 fn workload(server: &Server, rate: u32, duration_ms: u64, actors: usize) -> Value {
     let temp = Temp::new();
     let names: Vec<String> = (0..actors).map(|index| format!("a{index}")).collect();
@@ -483,9 +485,10 @@ fn direct_ms(latency: &Value, key: &str) -> f64 {
 // Offer accuracy
 // ---------------------------------------------------------------------------
 
-/// Stated tolerances for on-time starts in the 1,000 rps test: 95% of started
-/// offers must start within 10 ms of their scheduled time (ten offer
-/// intervals, half the default `max_start_lag_ms` of 20) and 99% within 50 ms.
+/// Stated tolerances for on-time starts in the offer-start tests (1,000 rps and
+/// the accepted ceiling): 95% of started offers must start within 10 ms of
+/// their scheduled time (half the default `max_start_lag_ms` of 20) and 99%
+/// within 50 ms.
 ///
 /// Timers fire on millisecond ticks, so 1-2 ms of start lag is normal
 /// (docs/workloads.md). Measured on a quiet 10-core Mac, release and debug:
@@ -516,10 +519,100 @@ fn open_loop_starts_999_per_mille_of_offers_at_1000_rps() {
     let _guard = exclusive();
     let server = Server::start(Behaviour::Fast);
     let report = workload(&server, 1000, 5000, 128);
+    assert_starts_999_per_mille(&server, &report, 5000);
+}
+
+/// The highest arrival rate `workload run` and `--rate` accept (`MAX_RATE` in
+/// src/workload.rs). The two ceiling tests below send real requests at this
+/// rate, and `the_accepted_rate_ceiling_is_the_rate_tested_here` fails if the
+/// binary accepts a higher one, so the limit cannot rise past what this file
+/// checks.
+const ACCEPTED_RATE_CEILING: u32 = 2_000;
+
+/// The 1,000 rps test at the accepted ceiling: 2,000 offers/s for 5 s against
+/// an instant server, with the same 99.9% start and start-lag bounds. Offers
+/// are 0.5 ms apart and take the 128 actors in turn, so each actor is reused
+/// every 64 ms; a pause of the test host from about 65 ms may cost offers.
+///
+/// Measured on a 4-core Linux VM with a debug build: every offer started in
+/// each of 6 runs of this test and of the `--rate` one below, with start lag
+/// p99 0.9-1.7 ms and max 2.3-3.9 ms. With all four cores kept busy by other
+/// processes, every offer still started, with p99 6-7 ms and max 11-16 ms.
+#[test]
+fn open_loop_starts_999_per_mille_of_offers_at_the_accepted_ceiling() {
+    let _guard = exclusive();
+    let server = Server::start(Behaviour::Fast);
+    let report = workload(&server, ACCEPTED_RATE_CEILING, 5000, 128);
+    assert_starts_999_per_mille(&server, &report, 5 * u64::from(ACCEPTED_RATE_CEILING));
+}
+
+/// `get --rate` at the accepted ceiling with its defaults (128 slots and the
+/// default 20 ms start-lag allowance), the way a user runs it.
+#[test]
+fn rate_mode_starts_999_per_mille_of_offers_at_the_accepted_ceiling() {
+    let _guard = exclusive();
+    let server = Server::start(Behaviour::Fast);
+    let report = rate(&server, ACCEPTED_RATE_CEILING, 5, 128);
+    assert_starts_999_per_mille(&server, &report, 5 * u64::from(ACCEPTED_RATE_CEILING));
+}
+
+/// Ties `ACCEPTED_RATE_CEILING` to the binary: a plan at the ceiling passes
+/// validation, one offer per second more is refused, and `--rate` refuses the
+/// same rate. Nothing is sent: the plan is only previewed.
+#[test]
+fn the_accepted_rate_ceiling_is_the_rate_tested_here() {
+    // Brief, but it starts processes; keep it out of the timed tests' way.
+    let _guard = exclusive();
+    let preview = |rate: u32| {
+        let temp = Temp::new();
+        let plan = json!({
+            "workload_version": 1,
+            "actors": {"a0": {}},
+            "requests": {"read": {"method": "GET", "path": "/calibrate"}},
+            "groups": {"load": {"actors": ["a0"], "max_in_flight": 1, "requests": ["read"]}},
+            "phases": [{"name": "measured", "duration_ms": 1000, "rates": {"load": rate}}],
+        });
+        let path = temp.0.join("plan.json");
+        serde_json::to_writer(fs::File::create_new(&path).unwrap(), &plan).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_rusta-pitest"))
+            .current_dir(&temp.0)
+            .args(["workload", "run"])
+            .arg(&path)
+            .output()
+            .unwrap()
+    };
+    let accepted = preview(ACCEPTED_RATE_CEILING);
+    assert!(accepted.status.success(), "{}", describe(&accepted));
+    let refused = preview(ACCEPTED_RATE_CEILING + 1);
+    assert_eq!(refused.status.code(), Some(1), "{}", describe(&refused));
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("workload_rate_limit"),
+        "{}",
+        describe(&refused)
+    );
+    // Port 9 (discard) is never contacted: clap refuses the value first.
+    let refused = Command::new(env!("CARGO_BIN_EXE_rusta-pitest"))
+        .args(["get", "http://127.0.0.1:9/never", "--rate"])
+        .arg((ACCEPTED_RATE_CEILING + 1).to_string())
+        .args(["--duration-secs", "1"])
+        .output()
+        .unwrap();
+    assert_eq!(refused.status.code(), Some(2), "{}", describe(&refused));
+    assert!(
+        String::from_utf8_lossy(&refused.stderr)
+            .contains(&format!("is not in 1..={ACCEPTED_RATE_CEILING}")),
+        "{}",
+        describe(&refused)
+    );
+}
+
+/// At least 99.9% of `offered` started, the server saw them, the verdict is
+/// `pass` (or `inconclusive` when only the generator lost offers), and start
+/// lag stays within the stated bounds.
+fn assert_starts_999_per_mille(server: &Server, report: &Value, offered: u64) {
     let counts = &report["counts"];
-    let offered = count(counts, "offered");
     let started = count(counts, "started");
-    assert_eq!(offered, 5000, "{counts}");
+    assert_eq!(count(counts, "offered"), offered, "{counts}");
     assert!(
         started * 1000 >= offered * 999,
         "only {started}/{offered} offers started; unsent reasons: {}",
@@ -538,6 +631,10 @@ fn open_loop_starts_999_per_mille_of_offers_at_1000_rps() {
     let lag = &report["metrics"]["start_lag"];
     let lag_p95 = ms(&lag["p95_ms"], "start_lag p95_ms");
     let lag_p99 = ms(&lag["p99_ms"], "start_lag p99_ms");
+    eprintln!(
+        "offer starts: {started}/{offered} started, start_lag p50 {} p95 {lag_p95} p99 {lag_p99} max {} ms, reasons {}",
+        lag["p50_ms"], lag["max_ms"], counts["reasons"]
+    );
     assert!(
         lag_p95 <= START_LAG_P95_MS,
         "offers started late: start_lag p95 {lag_p95} ms > {START_LAG_P95_MS} ms: {lag}"
