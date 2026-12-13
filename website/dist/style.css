@@ -764,6 +764,8 @@ details p,
 }
 .expected pre {
   margin-top: 13px;
+  font-size: 0.8rem;
+  line-height: 1.5;
 }
 .expected label {
   margin-top: 18px;
@@ -967,7 +969,7 @@ details p {
   margin-top: 6px;
   font-size: 1.2rem;
 }
-.fixture-ids {
+.report-lines {
   display: flex;
   flex-wrap: wrap;
   margin-top: 20px;
@@ -977,7 +979,7 @@ details p {
   padding: 15px;
   font-size: 0.85rem;
 }
-#received-ids {
+#report-line-2 {
   color: var(--verdict);
 }
 .reason {
@@ -1431,7 +1433,7 @@ footer .wrap {
     max-width: 40%;
     text-align: right;
   }
-  .fixture-ids {
+  .report-lines {
     font-size: 0.77rem;
   }
   .controls,

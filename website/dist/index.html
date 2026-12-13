@@ -377,17 +377,35 @@ curl -fsSL -O "$B/$A.tar.gz" -O "$B/SHA256SUMS" &amp;&amp;
 
             <div class="expected" id="code-hero">
               <div class="code-head">
-                <span id="demo-title">Expected output</span
+                <span id="demo-title">Example output</span
                 ><span id="demo-exit">exit 0</span>
               </div>
-              <pre><code id="demo-output"><b class="ok">PASS</b> — GET /health returned 200 (expected 200)</code></pre>
+              <pre><code id="demo-output"><b id="demo-badge" class="ok">PASS</b><span id="demo-rest"> — GET /health returned 200 (expected 200)
+Mode: HTTP/1.1, fixed request count, closed loop
+Warmup: none (connection setup is included)
+Concurrency: 1
+Requests: 1
+Succeeded: 1
+Unexpected status: 0
+Timeouts: 0
+Transport errors: 0
+Elapsed: 0.000 s
+Throughput: 2075.08 complete responses/s
+Successful throughput: 2075.08 responses/s
+HTTP statuses (complete responses): 200=1
+Latency samples: 1
+Latency: all attempts, through full body or failure
+  p50: 0.421 ms | p95: 0.421 ms | p99: 0.421 ms | max: 0.421 ms
+Success latency: accepted responses only
+  p50: 0.421 ms | p95: 0.421 ms | p99: 0.421 ms | max: 0.421 ms
+Note: fewer than 100 samples; tail percentiles are not stable.</span></code></pre>
               <label class="stall"
                 ><input type="checkbox" id="expect" role="switch" disabled /><span></span
                 >Expect 204 instead</label
               >
               <p class="tab-note" id="demo-note" aria-live="polite">
                 The server always returns 200. Change the expectation to see a failed
-                assertion.
+                assertion. Times and rates differ on every run.
               </p>
               <noscript
                 >Add <code>--expect-status 204</code> to the demo command. You’ll get FAIL
@@ -613,9 +631,9 @@ Outcomes: passed=30, scheduler_late=10</code></pre>
               reader’s <code>equals_set</code> check compares the tenant IDs, in any order.
             </p>
             <p class="tab-note">
-              Recorded on loopback with alpha.12 for macOS arm64. IDs shown here come from
-              the synthetic fixture. The JSON omits private values. Switching reports sends
-              no traffic.
+              Recorded on loopback with alpha.12 for macOS arm64. The CLI prints this JSON
+              report. It keeps fixture values, such as the tenant IDs, out of it. Switching
+              reports sends no traffic.
             </p>
             <a
               class="doclink"
@@ -671,26 +689,37 @@ Outcomes: passed=30, scheduler_late=10</code></pre>
                     <dd id="second-value">Valid</dd>
                   </div>
                   <div class="highlight">
-                    <dt id="third-label">Tenant set</dt>
+                    <dt id="third-label">Field check</dt>
                     <dd id="third-value">Mismatch</dd>
                   </div>
                 </dl>
-                <div class="fixture-ids">
-                  <code id="expected-ids">Expected [101, 202]</code>
-                  <code id="received-ids">Received [303]</code>
+                <div class="report-lines" aria-label="From the JSON report">
+                  <code id="report-line-1">"status": 200</code>
+                  <code id="report-line-2">"reason": "response_field_mismatch"</code>
                 </div>
                 <p class="reason" id="reason">
-                  The response belongs to a different account. The report records
-                  response_field_mismatch.
+                  The fixture gives the bob session tenant 303, but the plan expects 101 and
+                  202. The report names the failed check and leaves the IDs out.
                 </p>
               </div>
               <details class="reproduce">
                 <summary>Show CLI command</summary>
                 <p id="fixture">
-                  Start the documented local fixture and set the example environment
-                  variables. Use the bob cookie with the original expected IDs.
+                  <span id="fixture-server"
+                    >In a second terminal, start the
+                    <a
+                      href="https://github.com/givtaj/rusta-pitest/blob/v0.1.0-alpha.12/docs/workloads.md#try-a-synthetic-local-workload"
+                      >loopback fixture</a
+                    >
+                    and leave it running. Then paste this in the extracted archive folder.
+                  </span>
+                  <span id="fixture-note">The bob cookie gets the wrong tenant.</span>
                 </p>
-                <pre><code id="report-command">RUSTA_DEMO_CASE_COOKIE='session=bob' ./rusta-pitest workload run examples/actor-fixtures.json \
+                <pre><code id="report-command">export RUSTA_DEMO_CASE_ID='"demo-case"'
+export RUSTA_DEMO_CASE_VIEW='"summary"'
+export RUSTA_DEMO_CASE_TENANTS='[101,202]'
+export RUSTA_DEMO_CASE_COOKIE='session=bob'
+./rusta-pitest workload run examples/actor-fixtures.json \
   --execute --base-url http://127.0.0.1:8001 --operation read</code></pre>
               </details>
               <div class="report-foot">
