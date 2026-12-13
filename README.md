@@ -1,5 +1,7 @@
 # rusta-pitest
 
+[Website](https://rusta-pitest.givtaj.workers.dev/) · [Case study](https://givtaj.github.io/projects/rusta-pitest/)
+
 Use rusta-pitest to check the status of an HTTP endpoint, validate responses
 against an OpenAPI contract, or measure latency under load. Each run can save
 a versioned JSON report.
