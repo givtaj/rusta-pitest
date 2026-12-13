@@ -9,6 +9,9 @@ function requestFlow(canvas) {
   const paint = scene.getContext("2d");
   const devices = document.createElement("canvas");
   const hardware = devices.getContext("2d");
+  // The scene and devices merged, so most frames copy one bitmap.
+  const backdrop = document.createElement("canvas");
+  const merged = backdrop.getContext("2d");
   const width = 800,
     height = 490;
   const tau = Math.PI * 2;
@@ -188,10 +191,12 @@ function requestFlow(canvas) {
   }
 
   function build() {
-    scale = Math.min(2.4, (canvas.clientWidth * Math.max(1.5, devicePixelRatio)) / width);
+    // Draw at the screen's own density, capped at 2x. Every frame copies
+    // the whole bitmap, so extra pixels cost CPU on each one.
+    scale = Math.min(2, (canvas.clientWidth * Math.min(2, devicePixelRatio)) / width);
     if (!scale) return;
-    devices.width = scene.width = canvas.width = Math.round(width * scale);
-    devices.height = scene.height = canvas.height = Math.round(height * scale);
+    backdrop.width = devices.width = scene.width = canvas.width = Math.round(width * scale);
+    backdrop.height = devices.height = scene.height = canvas.height = Math.round(height * scale);
     let c = paint;
     c.scale(scale, scale);
     c.lineCap = c.lineJoin = "round";
@@ -277,6 +282,8 @@ function requestFlow(canvas) {
       glow(c, x, y, 5, "#fff");
     }
     c.globalCompositeOperation = "source-over";
+    merged.drawImage(scene, 0, 0);
+    merged.drawImage(devices, 0, 0);
   }
 
   // A highlight represents a sampled start. Travel time is stretched so
@@ -284,17 +291,26 @@ function requestFlow(canvas) {
   function draw(time, run, waiting) {
     if (!scale) return;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
     // A waiting closed-loop worker issues no new work. Fade its paths as
     // the last stretched highlights reach the service, then restore them.
+    let alpha = 1;
     if (run.delayed === 1) {
       const held = run.requests.find((req) => req.end - req.start > 10);
       const fade = Math.min((time - held.start) / 650, (held.end + 300 - time) / 300);
-      ctx.globalAlpha = 1 - 0.87 * Math.max(0, Math.min(1, fade));
+      alpha = 1 - 0.87 * Math.max(0, Math.min(1, fade));
     }
-    ctx.drawImage(scene, 0, 0);
-    ctx.globalAlpha = 1;
-    ctx.drawImage(devices, 0, 0);
+    if (alpha < 1) {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.globalAlpha = alpha;
+      ctx.drawImage(scene, 0, 0);
+      ctx.globalAlpha = 1;
+      ctx.drawImage(devices, 0, 0);
+    } else {
+      // "copy" replaces every pixel, so the frame needs no separate clear.
+      ctx.globalCompositeOperation = "copy";
+      ctx.drawImage(backdrop, 0, 0);
+      ctx.globalCompositeOperation = "source-over";
+    }
     ctx.setTransform(scale, 0, 0, scale, 0, 0);
     ctx.globalCompositeOperation = "lighter";
     ctx.lineCap = "round";

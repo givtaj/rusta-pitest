@@ -37,10 +37,18 @@ The model uses nearest-rank p99. Keep the static comparison in
 `dist/flow.js` projects the scene onto a 2D canvas without WebGL. Moving
 highlights sample the starts with stretched travel time. The points on the
 service count all held requests. `dist/viewer.js` controls playback and the
-latency chart. With reduced motion the scene starts paused during the stall.
+latency chart. Each play runs at least one full loop, then stops on the stall
+at 2.75 s so an idle page stops redrawing. With reduced motion the scene
+starts paused on that frame.
 Inspect the same instant in both modes by dragging the playhead or using
 the arrow keys. The recorded client pause below the table is a separate
 alpha.12 run.
+
+The install section shows the full output of `rusta-pitest demo`, and
+`dist/viewer.js` holds the same run with `--expect-status 204`. Record both
+again when the demo's output changes. The report viewer quotes fields from the
+JSON files in `dist/reports/`, and its CLI command must run as pasted against
+the loopback fixture in `docs/workloads.md`.
 
 Check mobile and desktop navigation, both stall settings, playback, keyboard
 focus, and the static summary with scripts disabled. Toggle the expected
