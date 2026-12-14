@@ -599,8 +599,9 @@ fn the_accepted_rate_ceiling_is_the_rate_tested_here() {
         .unwrap();
     assert_eq!(refused.status.code(), Some(2), "{}", describe(&refused));
     assert!(
-        String::from_utf8_lossy(&refused.stderr)
-            .contains(&format!("is not in 1..={ACCEPTED_RATE_CEILING}")),
+        String::from_utf8_lossy(&refused.stderr).contains(&format!(
+            "expected requests per second above 0 and up to {ACCEPTED_RATE_CEILING}"
+        )),
         "{}",
         describe(&refused)
     );

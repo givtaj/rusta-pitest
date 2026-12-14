@@ -357,7 +357,12 @@ mod tests {
             "BEARER" => format!("Bearer {SECRET}"),
             "WITH_SPACE" => format!("{SECRET} x"),
             "EMPTY" => String::new(),
-            "FROM_FILE_FILE" | "BOTH_FILE" => fixture("env-file", &format!("{SECRET}\n")),
+            "FROM_FILE_FILE" | "BOTH_FILE" => {
+                // Written once: tests run in parallel and read it concurrently.
+                static FILE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+                FILE.get_or_init(|| fixture("env-file", &format!("{SECRET}\n")))
+                    .clone()
+            }
             "BOTH" => SECRET.to_owned(),
             "UNREADABLE_FILE" => "/nonexistent/rusta-pitest/secret".to_owned(),
             _ => return None,
