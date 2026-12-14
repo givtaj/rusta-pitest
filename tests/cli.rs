@@ -574,15 +574,13 @@ fn header_values<'a>(request: &'a Request, wanted: &str) -> Vec<&'a str> {
 #[test]
 fn get_and_post_send_headers_and_cookies_without_showing_their_values() {
     let server = Server::start(|_, stream| respond(stream, "200 OK", b"{}"));
-    let report =
-        std::env::temp_dir().join(format!("rusta-pitest-headers-{}.json", std::process::id()));
+    // Runtime TMPDIR cannot redirect the report path: it stays under target/.
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join("cli-test-fixtures");
+    std::fs::create_dir_all(&fixtures).unwrap();
+    let report = fixtures.join(format!("headers-{}.json", std::process::id()));
     let _ = std::fs::remove_file(&report);
-    let secrets = [
-        "literal-header-secret",
-        "env-header-secret",
-        "literal-cookie-secret",
-        "env-cookie-secret",
-    ];
     let output = run_with_env(
         &[
             "--output",
@@ -628,8 +626,13 @@ fn get_and_post_send_headers_and_cookies_without_showing_their_values() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    for secret in secrets {
-        assert!(!printed.contains(secret), "{secret} leaked: {printed}");
+    for sentinel in [
+        "literal-header-secret",
+        "env-header-secret",
+        "literal-cookie-secret",
+        "env-cookie-secret",
+    ] {
+        assert!(!printed.contains(sentinel), "a value leaked: {printed}");
     }
 
     let output = run(&[
