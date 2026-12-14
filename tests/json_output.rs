@@ -266,7 +266,7 @@ fn post_report_preserves_config_metrics_and_build_metadata_without_request_secre
         report["request"],
         json!({
             "method": "POST", "url": sanitized_url,
-            "query_redacted": true, "body_bytes": body.len(),
+            "query_redacted": true, "body_bytes": body.len(), "header_names": [],
         })
     );
     assert_eq!(

@@ -190,6 +190,7 @@ fn configure(out: &mut impl Write) -> Result<Request, PromptError> {
             timeout_ms,
             expect_status,
         },
+        headers: Default::default(),
     };
     writeln!(out, "\nReady to run:")?;
     writeln!(out, "  {method} {}", redacted_url(&options.url))?;

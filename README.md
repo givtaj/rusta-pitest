@@ -147,6 +147,23 @@ From the source checkout, use
 The CLI exits with code `0` when the response matches. To try a check with a
 temporary server, follow the local example below.
 
+### APIs that need a token or a session cookie
+
+`get` and `post` send extra headers and cookies. Keep secrets in environment
+variables, so they stay out of your shell history:
+
+```sh
+export API_TOKEN='paste-the-token-value-here'
+./rusta-pitest get "$API_URL" --cookie-env token=API_TOKEN --expect-status 200
+```
+
+`--cookie-env token=API_TOKEN` sends `Cookie: token=<value of API_TOKEN>`; the
+variable holds only the value. Use `--header-env 'Authorization=API_AUTH'` for a
+header (the variable holds the whole value, such as `Bearer abc123`). For values
+that are not secret, `-H 'X-Tenant: acme'` and `--cookie theme=dark` take the
+value directly, curl style. Header and cookie values are never printed or saved
+in reports; the summary and JSON report list only the header names that were sent.
+
 ### Try it locally
 
 Start a temporary HTTP server in an empty directory, bound to loopback only:
@@ -373,12 +390,43 @@ cargo run --release -- post http://127.0.0.1:3000/echo \
 ```
 
 The echo URL is an example requiring a server that accepts POST; Python's simple
-HTTP server does not provide it. Direct benchmark commands do not support custom
-headers or session cookies. OpenAPI suites provide contract-defined scalar headers
-and bearer/header API-key or cookie authentication. POST behavior is verified by
-a local server in the integration tests. Omitting `--json` sends an empty POST;
-providing it validates the JSON before sending and sets
-`Content-Type: application/json`. Each repetition sends the same body again.
+HTTP server does not provide it. POST behavior is verified by a local server in
+the integration tests. Omitting `--json` sends an empty POST; providing it
+validates the JSON before sending and sets `Content-Type: application/json`,
+unless a `-H 'Content-Type: …'` header replaces it. Each repetition sends the
+same body again.
+
+For an API that authenticates with a token in a cookie, export the token and
+name the variable, with or without `--rate`:
+
+```sh
+export API_TOKEN='paste-the-token-value-here'
+cargo run --release -- get https://api.example.test/v1/orders \
+  --cookie-env token=API_TOKEN --rate 50 --duration-secs 30
+```
+
+`get` and `post` accept these header options, each repeatable:
+
+| Option | Example | Sends |
+| --- | --- | --- |
+| `--header`, `-H` | `-H 'X-Tenant: acme'` | The header as written, curl style |
+| `--header-env` | `--header-env 'Authorization=API_AUTH'` | The header with the variable's whole value |
+| `--cookie`, `-b` | `-b theme=dark` | A cookie with this value |
+| `--cookie-env` | `--cookie-env token=API_TOKEN` | A cookie whose value is the variable's value |
+
+All cookies share one `Cookie` header, ordered by name; a `-H 'Cookie: …'`
+header cannot be combined with `--cookie` or `--cookie-env`. A header name can
+be given only once. The runner refuses headers it manages itself (`Host`,
+`Content-Length`, `Transfer-Encoding`, `Connection`, `Proxy-Authorization`,
+`TE`, `Upgrade` and similar) and `Set-Cookie`. Values must be printable ASCII;
+cookie values follow the unquoted RFC 6265 grammar (no spaces, quotes, commas,
+semicolons or backslashes). There are at most 64 headers and 8192 bytes per
+value. Errors name the option and variable, never the value, and exit `2`
+before any request is sent. Values typed with `-H` or `--cookie` stay in your
+shell history; prefer the `-env` forms for credentials. There is no login
+step, cookie jar or token refresh: `Set-Cookie` responses are ignored.
+OpenAPI suites bind declared security schemes with `--auth-env`, and workload
+plans bind per-actor headers and cookies with `headers_env`.
 
 ## Options
 
@@ -393,7 +441,8 @@ providing it validates the JSON before sending and sets
 | `--timeout-ms` | `5000` | Timeout through the full response body |
 | `--expect-status` | Any 2xx for `get`/`post`; preset status for `target` | Require an exact HTTP status; an explicit value overrides a preset |
 
-Only `post` accepts `--json`. `target` also accepts `--base-url`, defaulting to
+Only `post` accepts `--json`. `get` and `post` also accept the
+[header and cookie options](#direct-commands). `target` also accepts `--base-url`, defaulting to
 `http://127.0.0.1:4301`; supply an HTTP/HTTPS origin with no path, query, fragment
 or credentials. Use `--help`, `get --help`, `post --help`, or `target --help` for
 the command reference.

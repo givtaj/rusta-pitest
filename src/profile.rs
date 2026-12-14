@@ -267,8 +267,13 @@ pub async fn run(
         };
         let report = match bench::run_with_contract(
             Method::POST,
-            Options { url, run },
+            Options {
+                url,
+                run,
+                headers: Default::default(),
+            },
             Some(payload.clone()),
+            Default::default(),
             contract,
         )
         .await

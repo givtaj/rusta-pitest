@@ -603,6 +603,76 @@ fn rate_applies_the_expected_status() {
     assert_passes_unless_unsent(&output, &report, unsent);
 }
 
+#[test]
+fn rate_sends_headers_and_cookies_without_saving_their_values() {
+    let server = Server::start(|_, stream| respond(stream, "200 OK"));
+    let dir = TempDir::new();
+    let output = wait(
+        cli(
+            &[
+                "--output",
+                &dir.report_path(),
+                "post",
+                &format!("{}/private", server.url),
+                "--rate",
+                "5",
+                "--duration-secs",
+                "1",
+                "--json",
+                "{}",
+                "-H",
+                "Content-Type: application/merge-patch+json",
+                "--header-env",
+                "Authorization=RUSTA_RATE_AUTH",
+                "--cookie-env",
+                "session=RUSTA_RATE_SESSION",
+            ],
+            &dir,
+        )
+        .env("RUSTA_RATE_AUTH", "Bearer rate-header-secret")
+        .env("RUSTA_RATE_SESSION", "rate-cookie-secret")
+        .spawn()
+        .unwrap(),
+    );
+    let requests = server.finish();
+    let text = stdout(&output);
+    let report = dir.report();
+    let (started, unsent) = rate_counts(&report, 5, &requests);
+    assert!(started >= 1, "{text}");
+    for request in &requests {
+        let values = |wanted: &str| -> Vec<&str> {
+            request
+                .headers
+                .iter()
+                .filter(|(name, _)| name == wanted)
+                .map(|(_, value)| value.as_str())
+                .collect()
+        };
+        assert_eq!(values("authorization"), ["Bearer rate-header-secret"]);
+        assert_eq!(values("cookie"), ["session=rate-cookie-secret"]);
+        // An explicit Content-Type replaces the --json default.
+        assert_eq!(values("content-type"), ["application/merge-patch+json"]);
+        assert_eq!(request.body, b"{}");
+    }
+    assert!(
+        has_line(
+            &text,
+            "Headers sent: authorization, content-type, cookie (values hidden)"
+        ),
+        "{text}"
+    );
+    assert_eq!(
+        report["direct"]["header_names"],
+        serde_json::json!(["authorization", "content-type", "cookie"])
+    );
+    assert_passes_unless_unsent(&output, &report, unsent);
+    for printed in [text, stderr(&output), dir.report_text()] {
+        for secret in ["rate-header-secret", "rate-cookie-secret"] {
+            assert!(!printed.contains(secret), "{printed}");
+        }
+    }
+}
+
 /// `--rate` holds its plan and JSON body in memory: nothing appears in the
 /// CLI's temporary directory while a POST run is in flight. SIGTERM ends the
 /// run at once and publishes no report. (SIGHUP is not tested: a runner

@@ -49,9 +49,11 @@ are ordinary measured outcomes with a non-null report.
 
 ## Per-run report fields
 
-- `request`: HTTP `method`, sanitized `url`, `query_redacted`, and `body_bytes`.
-  User information, all query parameters, and fragments are omitted from saved
-  URLs. Bodies are not stored. Keep any inputs needed to reproduce the request
+- `request`: HTTP `method`, sanitized `url`, `query_redacted`, `body_bytes`,
+  and `header_names`. User information, all query parameters, and fragments are
+  omitted from saved URLs. Bodies are not stored. `header_names` lists, sorted
+  and lowercase, the headers added with `-H`, `--header-env`, `--cookie` or
+  `--cookie-env` (cookies appear as `cookie`); their values are never stored. Keep any inputs needed to reproduce the request
   separately; this artifact is not a replay file. URL paths remain visible.
 - `workload`: `mode` (`requests` or `duration`), configured `requests` or
   `duration_secs` (the other is `null`), `requested_concurrency`,
@@ -146,7 +148,8 @@ for asserted fields, retained-body limits, and timing scope.
 `get`, `post`, and `target` with `--rate` save a workload report (`"kind": "workload"`,
 see [workloads](workloads.md)) instead of a request report. Its extra `direct`
 object records the `method`, the redacted `url`, `query_redacted`, `body_bytes`,
-`rate_per_sec`, `duration_secs`, `max_in_flight`, `timeout_ms`, and `expect_status`.
+`header_names` (names only, as above), `rate_per_sec`, `duration_secs`,
+`max_in_flight`, `timeout_ms`, and `expect_status`.
 
 The terminal summary prints one latency line over all completed attempts,
 failures included, with no success-only line or status-code counts; per-request
