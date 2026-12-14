@@ -628,8 +628,10 @@ impl Sweep {
 }
 
 pub async fn run(options: CapacityOptions) -> Result<Value, String> {
-    let plan: Plan = serde_json::from_value(load_plan_json(&options.plan)?)
-        .map_err(|_| "invalid_capacity_structure")?;
+    let plan: Plan = crate::plan_error::deserialize(
+        load_plan_json(&options.plan)?,
+        "invalid_capacity_structure",
+    )?;
     plan.validate()?;
     if options
         .operation

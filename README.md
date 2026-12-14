@@ -437,7 +437,7 @@ plans bind per-actor headers and cookies with `headers_env`.
 | `--requests`, `-n` | `1` | Total requests when no duration is given |
 | `--duration-secs` | None | Seconds to keep starting requests; conflicts with explicit `--requests` |
 | `--concurrency`, `-c` | `1` | Maximum simultaneous requests; capped at request count only in count mode. With `--rate`, the number of request slots (default and maximum 128) |
-| `--rate` | None | Start requests at this fixed rate per second (open loop), 1 to 2,000; requires `--duration-secs`. See [fixed-rate runs](#fixed-rate-runs-for-latency-work) |
+| `--rate` | None | Start requests at this fixed rate per second (open loop), above 0 and up to 2,000, such as `20` or `0.5`; requires `--duration-secs`. See [fixed-rate runs](#fixed-rate-runs-for-latency-work) |
 | `--timeout-ms` | `5000` | Timeout through the full response body |
 | `--expect-status` | Any 2xx for `get`/`post`; preset status for `target` | Require an exact HTTP status; an explicit value overrides a preset |
 
@@ -537,8 +537,10 @@ or `target`:
 rusta-pitest get https://api.example.test/health --rate 50 --duration-secs 30
 ```
 
-`--rate PER_SEC` (1 to 2,000) requires `--duration-secs`. The range is what the
-option accepts, not a promise about what this machine can sustain. An offer this
+`--rate PER_SEC` requires `--duration-secs`. It accepts any rate above 0 and up
+to 2,000 with at most 6 decimal places, so `--rate 0.5` starts one request every
+2 seconds. The range is what the option accepts, not a promise about what this
+machine can sustain. An offer this
 client could not start on schedule is unsent as `scheduler_late`; a run that lost
 offers only that way prints `Verdict: INCONCLUSIVE` and exits `3`, because that
 is a limit of this client, not a result about the target.

@@ -225,6 +225,111 @@ fn report(output: Output, success: bool) -> Value {
     );
     serde_json::from_slice(&output.stdout).expect("JSON report")
 }
+#[test]
+fn plan_errors_name_the_field_and_what_it_accepts() {
+    let temp = Temp::new();
+    let edit = |change: fn(&mut Value)| {
+        let mut p = plan();
+        change(&mut p);
+        p
+    };
+    let rule = "a number of arrivals per second from 0 to 2000 with at most 6 decimal places, \
+                such as 0.25 for one arrival every 4 seconds";
+    for (invalid, message) in [
+        (
+            edit(|p| p["phases"][0]["rates"]["load"] = json!(-1)),
+            format!(
+                "invalid_workload_structure: phases[0].rates.load: expected {rule}; found a negative number"
+            ),
+        ),
+        (
+            edit(|p| p["phases"][0]["rates"]["load"] = json!(0.1234567)),
+            format!(
+                "invalid_workload_structure: phases[0].rates.load: expected {rule}; found a \
+                 number with more than 6 decimal places"
+            ),
+        ),
+        (
+            edit(|p| p["phases"][0]["rates"]["load"] = json!("1")),
+            format!(
+                "invalid_workload_structure: phases[0].rates.load: expected {rule}; found a string"
+            ),
+        ),
+        (
+            edit(|p| p["phases"][0]["rates"]["load"] = json!(2001)),
+            format!("workload_rate_limit: phases[0].rates.load must be {rule}"),
+        ),
+        (
+            edit(|p| p["phases"][0]["rate"] = json!({"load": 1})),
+            "invalid_workload_structure: phases[0].rate: unknown field `rate`, expected one of \
+             `name`, `duration_ms`, `rates`"
+                .into(),
+        ),
+        (
+            edit(|p| p["phases"][0]["duration_ms"] = json!(1.5)),
+            "invalid_workload_structure: phases[0].duration_ms: expected a whole number, 0 or \
+             more; found a number with a fraction"
+                .into(),
+        ),
+        (
+            edit(|p| p["phases"][0]["duration_ms"] = json!(0)),
+            "workload_phase_invalid: phases[0].duration_ms must be from 1 to 3600000".into(),
+        ),
+        (
+            edit(|p| p["phases"][0]["rates"] = json!({"other": 1})),
+            "unknown_workload_group: phases[0].rates names \"other\", which is not in groups"
+                .into(),
+        ),
+        (
+            edit(|p| p["phases"][0]["rates"]["load"] = json!(0)),
+            "workload_total_limit: the plan offers no requests; give at least one group a rate \
+             above 0 in a phase"
+                .into(),
+        ),
+        (
+            edit(|p| p["groups"]["load"]["max_in_flight"] = json!(2)),
+            "workload_group_invalid: groups.load.max_in_flight must be from 1 to the group's \
+             actor count (1)"
+                .into(),
+        ),
+        (
+            edit(|p| p["max_in_flight"] = json!(300)),
+            "workload_configuration_limit: max_in_flight must be from 1 to 256".into(),
+        ),
+        (
+            edit(|p| p["thresholds"] = json!([{"metric": "p99_ms", "maximum": 10}])),
+            "workload_threshold_invalid: thresholds[0].metric must be one of p95_ms, max_ms, \
+             start_lag_p95_ms, scheduled_p95_ms, error_rate, unsent_rate"
+                .into(),
+        ),
+        (
+            edit(|p| p["requests"]["read"]["query"] = json!([{"name": "q", "value": 7}])),
+            "invalid_workload_structure: requests.read.query[0].value: does not match any \
+             accepted form for this field"
+                .into(),
+        ),
+    ] {
+        let output = command(&temp, &invalid, None).output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            format!("Workload preflight failed: {message}\n")
+        );
+    }
+}
+
+#[test]
+fn fractional_rates_plan_one_arrival_every_few_seconds() {
+    let temp = Temp::new();
+    let mut p = plan();
+    // One arrival every 4 seconds for 10 seconds: at 0, 4 and 8 seconds.
+    p["phases"] = json!([{"name":"slow","duration_ms":10000,"rates":{"load":0.25}}]);
+    let r = report(command(&temp, &p, None).output().unwrap(), true);
+    assert_eq!(r["planned_requests"], 3);
+    assert_eq!(r["phases"][0]["rates"]["load"], 0.25);
+}
+
 fn reconcile(report: &Value) {
     let c = &report["counts"];
     let n = |key: &str| c[key].as_u64().unwrap();
@@ -1374,7 +1479,12 @@ fn actor_fixture_preview_rejects_unknown_references_and_invalid_pointers() {
     for (invalid, reason) in [
         (unknown, "fixture_reference_unknown"),
         (wrong_type, "fixture_request_scalar_required"),
-        (invalid_pointer, "invalid_workload_structure"),
+        (
+            invalid_pointer,
+            "invalid_workload_structure: requests.read.expect_fields[1]: \
+             fixture_pointer_invalid: expected a JSON Pointer such as /data/id, at most 1024 \
+             bytes and 32 segments",
+        ),
     ] {
         let output = command(&temp, &invalid, None).output().unwrap();
         assert_fixture_preflight_failure(&output, reason);

@@ -1,6 +1,8 @@
 //! Reviewed, bounded open-loop workloads. Existing benchmark/suite semantics stay separate.
 mod checks;
+mod rates;
 use checks::ReportChecks;
+pub(crate) use rates::Rate;
 use std::{
     collections::{BTreeMap, BTreeSet, btree_map::Entry},
     fs::File,
@@ -136,7 +138,7 @@ struct SetupStep {
 struct Phase {
     name: String,
     duration_ms: u64,
-    rates: BTreeMap<String, u32>,
+    rates: BTreeMap<String, Rate>,
 }
 
 #[derive(Deserialize)]
@@ -327,15 +329,14 @@ struct Cursor {
     group: String,
     phase: String,
     phase_start_ns: u64,
-    rate: u32,
+    rate: Rate,
     next: u64,
     total: u64,
 }
 
 impl Cursor {
     fn offset_ns(&self) -> u64 {
-        self.phase_start_ns
-            + ((u128::from(self.next) * 1_000_000_000) / u128::from(self.rate)) as u64
+        self.phase_start_ns + self.rate.offset_ns(self.next)
     }
 }
 
@@ -640,7 +641,7 @@ pub(crate) fn safe_id(value: &str) -> bool {
 }
 
 pub(crate) fn offers(duration_ms: u64, rate: u32) -> u64 {
-    (duration_ms * u64::from(rate)).div_ceil(1000)
+    Rate::per_sec(rate).offers(duration_ms)
 }
 
 fn cycle_count(end: u64, length: u64, index: u64) -> u64 {
@@ -662,114 +663,279 @@ pub(crate) fn load_plan_json(path: &std::path::Path) -> Result<Value, String> {
 }
 
 fn load(path: &std::path::Path) -> Result<Plan, String> {
-    serde_json::from_value(load_plan_json(path)?).map_err(|_| "invalid_workload_structure".into())
+    crate::plan_error::deserialize(load_plan_json(path)?, "invalid_workload_structure")
+}
+
+/// Threshold metrics a plan may name.
+const THRESHOLD_METRICS: [&str; 6] = [
+    "p95_ms",
+    "max_ms",
+    "start_lag_p95_ms",
+    "scheduled_p95_ms",
+    "error_rate",
+    "unsent_rate",
+];
+const ID_RULE: &str = "1-64 ASCII letters, digits, _, - or .";
+
+/// A validation error: a stable code, then the field and what it accepts.
+fn invalid(code: &str, detail: impl std::fmt::Display) -> String {
+    format!("{code}: {detail}")
+}
+
+/// An authored ID inside a message; IDs are visible in reports, so only
+/// control characters and length are guarded against.
+fn quoted(id: &str) -> String {
+    let shown: String = id.chars().take(64).collect();
+    format!("{shown:?}")
+}
+
+fn within(
+    code: &str,
+    field: &str,
+    value: u64,
+    range: std::ops::RangeInclusive<u64>,
+) -> Result<(), String> {
+    if range.contains(&value) {
+        Ok(())
+    } else {
+        Err(invalid(
+            code,
+            format!("{field} must be from {} to {}", range.start(), range.end()),
+        ))
+    }
 }
 
 fn validate(plan: &Plan) -> Result<(), String> {
     if plan.workload_version != 1 {
-        return Err("unsupported_workload_version".into());
+        return Err(invalid(
+            "unsupported_workload_version",
+            "workload_version must be 1",
+        ));
     }
-    if plan.actors.is_empty()
-        || plan.actors.len() > 128
-        || plan.requests.is_empty()
-        || plan.requests.len() > 128
-        || plan.groups.is_empty()
-        || plan.groups.len() > 32
-        || plan.phases.is_empty()
-        || plan.phases.len() > 16
-        || plan.setup.len() > 64
-        || plan.thresholds.len() > 128
-    {
-        return Err("workload_collection_limit".into());
+    const COLLECTIONS: &str = "workload_collection_limit";
+    for (field, len, range) in [
+        ("actors", plan.actors.len(), 1..=128),
+        ("requests", plan.requests.len(), 1..=128),
+        ("groups", plan.groups.len(), 1..=32),
+        ("phases", plan.phases.len(), 1..=16),
+        ("setup", plan.setup.len(), 0..=64),
+        ("thresholds", plan.thresholds.len(), 0..=128),
+    ] {
+        if !range.contains(&len) {
+            return Err(invalid(
+                COLLECTIONS,
+                format!(
+                    "{field} must have from {} to {} entries",
+                    range.start(),
+                    range.end()
+                ),
+            ));
+        }
     }
-    if plan.max_in_flight == 0
-        || plan.max_in_flight > 256
-        || plan.timeout_ms == 0
-        || plan.timeout_ms > 300_000
-        || plan.drain_timeout_ms == 0
-        || plan.drain_timeout_ms > 300_000
-        || !(1..=60_000).contains(&plan.max_start_lag_ms)
-        || plan.evidence.max_records > 100_000
-        || plan.evidence.max_bytes > 64 * 1024 * 1024
-    {
-        return Err("workload_configuration_limit".into());
-    }
-    if !plan
-        .actors
-        .keys()
-        .chain(plan.requests.keys())
-        .chain(plan.groups.keys())
-        .all(|id| safe_id(id))
-    {
-        return Err("workload_identifier_invalid".into());
+    const CONFIGURATION: &str = "workload_configuration_limit";
+    within(
+        CONFIGURATION,
+        "max_in_flight",
+        plan.max_in_flight as u64,
+        1..=256,
+    )?;
+    within(CONFIGURATION, "timeout_ms", plan.timeout_ms, 1..=300_000)?;
+    within(
+        CONFIGURATION,
+        "drain_timeout_ms",
+        plan.drain_timeout_ms,
+        1..=300_000,
+    )?;
+    within(
+        CONFIGURATION,
+        "max_start_lag_ms",
+        plan.max_start_lag_ms,
+        1..=60_000,
+    )?;
+    within(
+        CONFIGURATION,
+        "evidence.max_records",
+        plan.evidence.max_records as u64,
+        0..=100_000,
+    )?;
+    within(
+        CONFIGURATION,
+        "evidence.max_bytes",
+        plan.evidence.max_bytes as u64,
+        0..=64 * 1024 * 1024,
+    )?;
+    for (field, ids) in [
+        ("actors", plan.actors.keys().collect::<Vec<_>>()),
+        ("requests", plan.requests.keys().collect()),
+        ("groups", plan.groups.keys().collect()),
+    ] {
+        if let Some(id) = ids.into_iter().find(|id| !safe_id(id)) {
+            return Err(invalid(
+                "workload_identifier_invalid",
+                format!("{field} ID {} must be {ID_RULE}", quoted(id)),
+            ));
+        }
     }
     let mut reserved = 0usize;
-    let mut actor_groups = BTreeSet::new();
-    for group in plan.groups.values() {
-        if group.actors.is_empty()
-            || group.actors.len() > 128
-            || group.max_in_flight == 0
-            || group.max_in_flight > group.actors.len()
-            || group.requests.len() > 128
-            || group.sequence.len() > 64
-            || group.requests.is_empty() == group.sequence.is_empty()
-        {
-            return Err("workload_group_invalid".into());
+    let mut actor_groups = BTreeMap::new();
+    for (id, group) in &plan.groups {
+        const GROUP: &str = "workload_group_invalid";
+        let field = format!("groups.{id}");
+        within(
+            GROUP,
+            &format!("{field}.actors count"),
+            group.actors.len() as u64,
+            1..=128,
+        )?;
+        if group.max_in_flight == 0 || group.max_in_flight > group.actors.len() {
+            return Err(invalid(
+                GROUP,
+                format!(
+                    "{field}.max_in_flight must be from 1 to the group's actor count ({})",
+                    group.actors.len()
+                ),
+            ));
         }
+        if group.requests.is_empty() == group.sequence.is_empty() {
+            return Err(invalid(
+                GROUP,
+                format!("{field} must have exactly one of requests or sequence, not empty"),
+            ));
+        }
+        within(
+            GROUP,
+            &format!("{field}.requests count"),
+            group.requests.len() as u64,
+            0..=128,
+        )?;
+        within(
+            GROUP,
+            &format!("{field}.sequence count"),
+            group.sequence.len() as u64,
+            0..=64,
+        )?;
         reserved += group.max_in_flight;
         let mut unique = BTreeSet::new();
         for actor in &group.actors {
-            if !plan.actors.contains_key(actor)
-                || !unique.insert(actor)
-                || !actor_groups.insert(actor)
-            {
-                return Err("actors_must_belong_to_one_group".into());
+            const ONE_GROUP: &str = "actors_must_belong_to_one_group";
+            if !plan.actors.contains_key(actor) {
+                return Err(invalid(
+                    ONE_GROUP,
+                    format!(
+                        "{field}.actors names {}, which is not in actors",
+                        quoted(actor)
+                    ),
+                ));
+            }
+            if !unique.insert(actor) {
+                return Err(invalid(
+                    ONE_GROUP,
+                    format!("{field}.actors lists {} more than once", quoted(actor)),
+                ));
+            }
+            if let Some(other) = actor_groups.insert(actor, id) {
+                return Err(invalid(
+                    ONE_GROUP,
+                    format!(
+                        "actor {} is in groups {} and {}; each actor belongs to one group",
+                        quoted(actor),
+                        quoted(other),
+                        quoted(id)
+                    ),
+                ));
             }
         }
         for request in &group.requests {
             if !plan.requests.contains_key(request) {
-                return Err("unknown_workload_request".into());
+                return Err(invalid(
+                    "unknown_workload_request",
+                    format!(
+                        "{field}.requests names {}, which is not in requests",
+                        quoted(request)
+                    ),
+                ));
             }
         }
         for (index, step) in group.sequence.iter().enumerate() {
-            let spec = plan
-                .requests
-                .get(&step.request)
-                .ok_or("unknown_workload_request")?;
+            let spec = plan.requests.get(&step.request).ok_or_else(|| {
+                invalid(
+                    "unknown_workload_request",
+                    format!(
+                        "{field}.sequence[{index}].request names {}, which is not in requests",
+                        quoted(&step.request)
+                    ),
+                )
+            })?;
             if let Some(previous) = step.replay_of
                 && (previous >= index
                     || group.sequence[previous].request != step.request
                     || spec.idempotency_key_env.is_none())
             {
-                return Err(
-                    "replay_requires_an_identical_prior_request_and_idempotency_key".into(),
-                );
+                return Err(invalid(
+                    "replay_requires_an_identical_prior_request_and_idempotency_key",
+                    format!(
+                        "{field}.sequence[{index}].replay_of must be the zero-based index of an \
+                         earlier step with the same request, and that request needs \
+                         idempotency_key_env"
+                    ),
+                ));
             }
         }
     }
     if reserved > plan.max_in_flight {
-        return Err("group_reservations_exceed_global_capacity".into());
+        return Err(invalid(
+            "group_reservations_exceed_global_capacity",
+            format!(
+                "the groups' max_in_flight values add up to {reserved}, above the plan's \
+                 max_in_flight of {}",
+                plan.max_in_flight
+            ),
+        ));
     }
     let mut phase_names = BTreeSet::new();
     let mut total_duration = 0u64;
     let mut total_requests = 0u64;
     let mut series_count = 0usize;
-    for phase in &plan.phases {
-        if !safe_id(&phase.name)
-            || !phase_names.insert(&phase.name)
-            || phase.duration_ms == 0
-            || phase.duration_ms > 3_600_000
-        {
-            return Err("workload_phase_invalid".into());
+    for (index, phase) in plan.phases.iter().enumerate() {
+        const PHASE: &str = "workload_phase_invalid";
+        let field = format!("phases[{index}]");
+        if !safe_id(&phase.name) {
+            return Err(invalid(PHASE, format!("{field}.name must be {ID_RULE}")));
         }
+        if !phase_names.insert(&phase.name) {
+            return Err(invalid(
+                PHASE,
+                format!(
+                    "{field}.name {} is used by an earlier phase",
+                    quoted(&phase.name)
+                ),
+            ));
+        }
+        within(
+            PHASE,
+            &format!("{field}.duration_ms"),
+            phase.duration_ms,
+            1..=3_600_000,
+        )?;
         total_duration += phase.duration_ms;
         for (name, rate) in &phase.rates {
-            let group = plan.groups.get(name).ok_or("unknown_workload_group")?;
-            if *rate > MAX_RATE {
-                return Err("workload_rate_limit".into());
+            let group = plan.groups.get(name).ok_or_else(|| {
+                invalid(
+                    "unknown_workload_group",
+                    format!(
+                        "{field}.rates names {}, which is not in groups",
+                        quoted(name)
+                    ),
+                )
+            })?;
+            if rate.exceeds(MAX_RATE) {
+                return Err(invalid(
+                    "workload_rate_limit",
+                    format!("{field}.rates.{name} must be {}", rates::RATE_RULE),
+                ));
             }
-            total_requests += offers(phase.duration_ms, *rate) * group.sequence.len().max(1) as u64;
-            if *rate > 0 {
+            total_requests += rate.offers(phase.duration_ms) * group.sequence.len().max(1) as u64;
+            if !rate.is_zero() {
                 let ids: BTreeSet<_> = group
                     .requests
                     .iter()
@@ -779,46 +945,122 @@ fn validate(plan: &Plan) -> Result<(), String> {
             }
         }
     }
-    if total_duration > 86_400_000
-        || total_requests == 0
-        || total_requests > MAX_OFFERS
-        || series_count > MAX_SERIES
-    {
-        return Err("workload_total_limit".into());
+    const TOTAL: &str = "workload_total_limit";
+    if total_duration > 86_400_000 {
+        return Err(invalid(
+            TOTAL,
+            "the phases' duration_ms values add up to more than 86400000 (24 hours)",
+        ));
     }
-    for step in &plan.setup {
-        if !plan.actors.contains_key(&step.actor) || !plan.requests.contains_key(&step.request) {
-            return Err("unknown_setup_binding".into());
+    if total_requests == 0 {
+        return Err(invalid(
+            TOTAL,
+            "the plan offers no requests; give at least one group a rate above 0 in a phase",
+        ));
+    }
+    if total_requests > MAX_OFFERS {
+        return Err(invalid(
+            TOTAL,
+            format!(
+                "the plan offers {total_requests} requests in total (rate × duration, times \
+                 each sequence's length); the limit is {MAX_OFFERS}"
+            ),
+        ));
+    }
+    if series_count > MAX_SERIES {
+        return Err(invalid(
+            TOTAL,
+            format!(
+                "the plan measures {series_count} request/group/phase series; the limit is \
+                 {MAX_SERIES}"
+            ),
+        ));
+    }
+    for (index, step) in plan.setup.iter().enumerate() {
+        if !plan.actors.contains_key(&step.actor) {
+            return Err(invalid(
+                "unknown_setup_binding",
+                format!(
+                    "setup[{index}].actor names {}, which is not in actors",
+                    quoted(&step.actor)
+                ),
+            ));
+        }
+        if !plan.requests.contains_key(&step.request) {
+            return Err(invalid(
+                "unknown_setup_binding",
+                format!(
+                    "setup[{index}].request names {}, which is not in requests",
+                    quoted(&step.request)
+                ),
+            ));
         }
     }
-    for threshold in &plan.thresholds {
-        if !matches!(
-            threshold.metric.as_str(),
-            "p95_ms"
-                | "max_ms"
-                | "start_lag_p95_ms"
-                | "scheduled_p95_ms"
-                | "error_rate"
-                | "unsent_rate"
-        ) || !threshold.maximum.is_finite()
+    for (index, threshold) in plan.thresholds.iter().enumerate() {
+        const THRESHOLD: &str = "workload_threshold_invalid";
+        let field = format!("thresholds[{index}]");
+        if !THRESHOLD_METRICS.contains(&threshold.metric.as_str()) {
+            return Err(invalid(
+                THRESHOLD,
+                format!(
+                    "{field}.metric must be one of {}",
+                    THRESHOLD_METRICS.join(", ")
+                ),
+            ));
+        }
+        let is_rate = threshold.metric.ends_with("rate");
+        if !threshold.maximum.is_finite()
             || threshold.maximum < 0.0
-            || (threshold.metric.ends_with("rate") && threshold.maximum > 1.0)
-            || threshold.min_samples == 0
-            || threshold.min_samples > MAX_OFFERS
-            || threshold
-                .request
-                .as_ref()
-                .is_some_and(|id| !plan.requests.contains_key(id))
-            || threshold
-                .group
-                .as_ref()
-                .is_some_and(|id| !plan.groups.contains_key(id))
-            || threshold
-                .phase
-                .as_ref()
-                .is_some_and(|id| !phase_names.contains(id))
+            || (is_rate && threshold.maximum > 1.0)
         {
-            return Err("workload_threshold_invalid".into());
+            return Err(invalid(
+                THRESHOLD,
+                if is_rate {
+                    format!(
+                        "{field}.maximum must be a fraction from 0 to 1 for {}",
+                        threshold.metric
+                    )
+                } else {
+                    format!("{field}.maximum must be 0 or more milliseconds")
+                },
+            ));
+        }
+        within(
+            THRESHOLD,
+            &format!("{field}.min_samples"),
+            threshold.min_samples,
+            1..=MAX_OFFERS,
+        )?;
+        for (scope, id, known) in [
+            (
+                "request",
+                &threshold.request,
+                plan.requests
+                    .contains_key(threshold.request.as_deref().unwrap_or("")),
+            ),
+            (
+                "group",
+                &threshold.group,
+                plan.groups
+                    .contains_key(threshold.group.as_deref().unwrap_or("")),
+            ),
+            (
+                "phase",
+                &threshold.phase,
+                phase_names.contains(threshold.phase.as_ref().unwrap_or(&String::new())),
+            ),
+        ] {
+            if let Some(id) = id
+                && !known
+            {
+                return Err(invalid(
+                    THRESHOLD,
+                    format!(
+                        "{field}.{scope} names {}, which is not a {scope} in this plan",
+                        quoted(id)
+                    ),
+                ));
+            }
         }
     }
     Ok(())
@@ -891,14 +1133,14 @@ fn cursors(plan: &Plan) -> Vec<Cursor> {
     let mut phase_start_ns = 0;
     for phase in &plan.phases {
         for (group, rate) in &phase.rates {
-            if *rate > 0 {
+            if !rate.is_zero() {
                 result.push(Cursor {
                     group: group.clone(),
                     phase: phase.name.clone(),
                     phase_start_ns,
                     rate: *rate,
                     next: 0,
-                    total: offers(phase.duration_ms, *rate),
+                    total: rate.offers(phase.duration_ms),
                 });
             }
         }
@@ -1215,7 +1457,7 @@ pub struct Direct {
     pub request: RequestSpec,
     pub base_url: Url,
     pub allow_writes: bool,
-    pub rate: u32,
+    pub rate: Rate,
     pub duration_ms: u64,
     /// Request slots: one actor each, holding at most one request at a time.
     pub slots: usize,
@@ -1724,7 +1966,7 @@ async fn fixed_rate_with_executor(
         phases: vec![Phase {
             name: "trial".into(),
             duration_ms: trial.duration_ms,
-            rates: BTreeMap::from([(GROUP.to_owned(), trial.rate)]),
+            rates: BTreeMap::from([(GROUP.to_owned(), Rate::per_sec(trial.rate))]),
         }],
         setup: Vec::new(),
         max_in_flight: trial.max_in_flight,
@@ -1863,7 +2105,9 @@ mod tests {
         plan.groups.get_mut("load").unwrap().requests =
             vec!["read".into(), "second".into(), "third".into()];
         plan.phases[0].duration_ms = 500_000;
-        plan.phases[0].rates.insert("load".into(), MAX_RATE);
+        plan.phases[0]
+            .rates
+            .insert("load".into(), Rate::per_sec(MAX_RATE));
         plan.evidence = EvidenceOptions {
             max_records: 0,
             max_bytes: 0,
@@ -2005,14 +2249,16 @@ mod tests {
         );
         assert_eq!(
             validate(&plan).unwrap_err(),
-            "actors_must_belong_to_one_group"
+            "actors_must_belong_to_one_group: actor \"a\" is in groups \"canary\" and \"load\"; \
+             each actor belongs to one group"
         );
         plan.actors.insert("b".into(), Actor::default());
         plan.groups.get_mut("canary").unwrap().actors = vec!["b".into()];
         plan.max_in_flight = 1;
         assert_eq!(
             validate(&plan).unwrap_err(),
-            "group_reservations_exceed_global_capacity"
+            "group_reservations_exceed_global_capacity: the groups' max_in_flight values add up \
+             to 2, above the plan's max_in_flight of 1"
         );
         plan.max_in_flight = 2;
         validate(&plan).unwrap();
@@ -2627,10 +2873,25 @@ mod tests {
     #[test]
     fn rates_above_the_accepted_ceiling_are_rejected() {
         let mut plan = plan();
-        plan.phases[0].rates.insert("load".into(), MAX_RATE);
+        plan.phases[0]
+            .rates
+            .insert("load".into(), Rate::per_sec(MAX_RATE));
         validate(&plan).unwrap();
-        plan.phases[0].rates.insert("load".into(), MAX_RATE + 1);
-        assert_eq!(validate(&plan).unwrap_err(), "workload_rate_limit");
+        plan.phases[0]
+            .rates
+            .insert("load".into(), Rate::per_sec(MAX_RATE + 1));
+        assert_eq!(
+            validate(&plan).unwrap_err(),
+            format!(
+                "workload_rate_limit: phases[0].rates.load must be {}",
+                rates::RATE_RULE
+            )
+        );
+        // Fractions below one arrival per second are accepted.
+        plan.phases[0]
+            .rates
+            .insert("load".into(), Rate::from_f64(0.25).unwrap());
+        validate(&plan).unwrap();
     }
 
     #[test]
@@ -2640,7 +2901,10 @@ mod tests {
             plan.max_start_lag_ms = allowance;
             assert_eq!(
                 validate(&plan).err(),
-                (!accepted).then(|| "workload_configuration_limit".to_owned()),
+                (!accepted).then(|| {
+                    "workload_configuration_limit: max_start_lag_ms must be from 1 to 60000"
+                        .to_owned()
+                }),
                 "{allowance}"
             );
         }
@@ -2683,7 +2947,7 @@ mod tests {
             request,
             base_url: Url::parse("http://127.0.0.1:1/").unwrap(),
             allow_writes: true,
-            rate: 10,
+            rate: Rate::per_sec(10),
             duration_ms: 1000,
             slots: 4,
             timeout_ms: 500,
@@ -2709,12 +2973,15 @@ mod tests {
 
         // The engine's own limits still apply to a plan built in memory.
         let mut long = direct(RequestSpec::literal("GET", "/read", Vec::new()));
-        long.rate = 1_000;
+        long.rate = Rate::per_sec(1_000);
         long.duration_ms = 3_600_000;
         let (plan, options) = direct_plan(long).unwrap();
-        assert_eq!(
-            run_plan(plan, options, fake_http).await.err().unwrap(),
-            "workload_total_limit"
+        assert!(
+            run_plan(plan, options, fake_http)
+                .await
+                .err()
+                .unwrap()
+                .starts_with("workload_total_limit: the plan offers 3600000 requests")
         );
         // Writes still need the opt-in, and a body file has no directory.
         let mut refused = direct(RequestSpec::literal("POST", "/write", Vec::new()));

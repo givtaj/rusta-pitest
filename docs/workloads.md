@@ -126,13 +126,53 @@ or `.`. IDs remain visible in reports, so use non-sensitive names.
 | `actors` | Map of actor IDs to optional `headers_env` and [private `fixtures`](#private-actor-fixtures); `{}` is an anonymous actor |
 | `requests` | Map of named request specifications, described below |
 | `groups` | Each group has distinct `actors`, `max_in_flight`, and exactly one of `requests` or `sequence` |
-| `phases` | Ordered `name`, positive `duration_ms`, and `rates` mapping group IDs to offered arrivals per second; omitted/zero rates offer no traffic |
+| `phases` | Ordered `name`, positive `duration_ms`, and `rates` mapping group IDs to offered arrivals per second, whole or fractional (see [Rates](#rates)); omitted/zero rates offer no traffic |
 | `setup` | Optional ordered `{"actor":"alice","request":"health"}` entries, executed once before the measured clock starts |
 | `max_in_flight` | Global bound, default `16`; group reservations must fit inside it |
 | `timeout_ms`, `drain_timeout_ms` | Full-response request timeout and final drain bound; each defaults to `5000` |
 | `max_start_lag_ms` | Start-lag allowance, 1–60000 ms, default `20`; an arrival that cannot start within it is skipped as `scheduler_late` |
 | `thresholds` | Optional maximum-based checks with request/group/phase scope |
 | `evidence` | Optional `max_records` and `max_bytes`; defaults `10000` and `2097152` |
+
+### Rates
+
+A rate is a JSON number of arrivals per second from 0 to 2000, with at most 6
+decimal places. Fractions offer fewer than one arrival per second: `0.25` offers
+one arrival every 4 seconds, and `0.1` one every 10 seconds. For one arrival
+every N seconds, write 1/N, rounded to 6 places where it does not divide
+evenly; `0.033333` is one about every 30 seconds. A rate of `0` offers nothing
+in that phase. Strings, negative numbers and more than 6 decimal places are
+refused.
+
+Each phase offers `ceil(duration_ms × rate / 1000)` arrivals, the first at the
+phase start. A 10-second phase at `0.25` offers 3 arrivals, at 0, 4 and 8
+seconds; a phase shorter than one interval still offers its first arrival. Give
+a slow rate a phase at least as long as the spacing you want, and use
+`thresholds` with `min_samples` if a verdict needs more than a handful of
+requests. Reports repeat each rate as written, so whole rates stay integers.
+Releases up to alpha.12 accept whole numbers only.
+
+### Plan errors
+
+A plan that cannot run is refused before any request is sent, with a stable
+code, the field's place in the plan, and what it accepts. Values found in the
+plan are never repeated, because a plan can hold private literal query values;
+only authored IDs, which reports show anyway, are named.
+
+```text
+Workload preflight failed: invalid_workload_structure: phases[0].rates.load: expected a number of arrivals per second from 0 to 2000 with at most 6 decimal places, such as 0.25 for one arrival every 4 seconds; found a negative number
+Workload preflight failed: workload_group_invalid: groups.load.max_in_flight must be from 1 to the group's actor count (1)
+```
+
+The code before the first colon is stable and suits scripts. The text after it
+explains the problem and can change between releases. Array positions count
+from 0, so `phases[0]` is the first phase. `invalid_workload_structure` covers a
+wrong JSON type, an unknown or missing field, or a value of the wrong form; the
+other codes cover rules checked after the plan's shape is read, such as limits
+and references between IDs. Capacity plans report `invalid_capacity_structure`
+the same way.
+
+### Requests and bindings
 
 A request requires `method` and `path`. Use a slash-prefixed string such as
 `/widgets/one`, or use [structured path segments](#private-actor-fixtures).
@@ -397,7 +437,8 @@ Plans are capped at 1 MiB, 128 actors/requests, 32 groups, 16 phases, 64 setup
 steps, 64 children per sequence, 512 prepared actor/request pairs, 512 metric
 series, and 1,000,000 offered child requests. Global capacity is at most 256;
 group capacity cannot exceed its actor count. A phase is at most one hour,
-total duration at most 24 hours, and rates at most 2000 arrivals/second/group.
+total duration at most 24 hours, and rates at most 2000 arrivals/second/group
+(fractions allowed; see [Rates](#rates)).
 That ceiling is the highest rate the test suite checks in real time. A debug
 build sends real requests to a loopback server at 2000/s for 5 seconds, through
 both `workload run` and `--rate`, and must start at least 99.9% of the offers

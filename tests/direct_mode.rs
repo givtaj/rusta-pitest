@@ -474,6 +474,47 @@ fn rate_runs_fixed_arrivals_through_the_open_loop_engine() {
 }
 
 #[test]
+fn rate_accepts_fractions_of_one_request_per_second() {
+    let server = Server::start(|_, stream| respond(stream, "200 OK"));
+    let dir = TempDir::new();
+    let output = run(
+        &[
+            "--output",
+            &dir.report_path(),
+            "get",
+            &format!("{}/slow-rate", server.url),
+            "--rate",
+            "2.5",
+            "--duration-secs",
+            "2",
+        ],
+        &dir,
+    );
+    let requests = server.finish();
+    let text = stdout(&output);
+    let report = dir.report();
+    // 2.5 per second for 2 seconds is five offers, 400 ms apart.
+    let (_, unsent) = rate_counts(&report, 5, &requests);
+    assert!(
+        has_line(
+            &text,
+            "Requested rate: 2.5 /s for 2 s, at most 128 in flight"
+        ),
+        "{text}"
+    );
+    assert_eq!(report["direct"]["rate_per_sec"], 2.5);
+    assert_eq!(report["phases"][0]["rates"]["direct"], 2.5);
+    let scheduled: Vec<f64> = report["evidence"]["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|record| record["scheduled_ms"].as_f64().unwrap())
+        .collect();
+    assert_eq!(scheduled, [0.0, 400.0, 800.0, 1200.0, 1600.0], "{report}");
+    assert_passes_unless_unsent(&output, &report, unsent);
+}
+
+#[test]
 fn rate_post_sends_the_json_body_and_reports_failures() {
     let bodies = Arc::new(Mutex::new(Vec::new()));
     let server_bodies = Arc::clone(&bodies);
@@ -752,12 +793,22 @@ fn invalid_rate_options_fail_before_connecting() {
         (
             vec!["get", &url, "--rate", "0", "--duration-secs", "1"],
             2,
-            "is not in 1..=2000",
+            "expected requests per second above 0 and up to 2000",
         ),
         (
             vec!["get", &url, "--rate", "2001", "--duration-secs", "1"],
             2,
-            "is not in 1..=2000",
+            "expected requests per second above 0 and up to 2000",
+        ),
+        (
+            vec!["get", &url, "--rate", "0.1234567", "--duration-secs", "1"],
+            2,
+            "with at most 6 decimal places",
+        ),
+        (
+            vec!["get", &url, "--rate=-1", "--duration-secs", "1"],
+            2,
+            "expected requests per second above 0 and up to 2000",
         ),
         (
             vec!["get", &url, "--rate", "10", "-n", "5"],

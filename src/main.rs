@@ -9,6 +9,7 @@ mod headers;
 mod model;
 mod openapi;
 mod output;
+mod plan_error;
 mod profile;
 mod rate;
 mod schema;
