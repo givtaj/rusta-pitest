@@ -574,17 +574,8 @@ fn header_values<'a>(request: &'a Request, wanted: &str) -> Vec<&'a str> {
 #[test]
 fn get_and_post_send_headers_and_cookies_without_showing_their_values() {
     let server = Server::start(|_, stream| respond(stream, "200 OK", b"{}"));
-    // Runtime TMPDIR cannot redirect the report path: it stays under target/.
-    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("target")
-        .join("cli-test-fixtures");
-    std::fs::create_dir_all(&fixtures).unwrap();
-    let report = fixtures.join(format!("headers-{}.json", std::process::id()));
-    let _ = std::fs::remove_file(&report);
     let output = run_with_env(
         &[
-            "--output",
-            report.to_str().unwrap(),
             "get",
             &format!("{}/private", server.url),
             "--requests",
@@ -606,8 +597,6 @@ fn get_and_post_send_headers_and_cookies_without_showing_their_values() {
             ("RUSTA_TEST_SESSION", "env-cookie-secret"),
         ],
     );
-    let saved = std::fs::read_to_string(&report).unwrap_or_default();
-    let _ = std::fs::remove_file(&report);
     assert_report(
         &output,
         0,
@@ -616,13 +605,9 @@ fn get_and_post_send_headers_and_cookies_without_showing_their_values() {
             "Succeeded: 2",
         ],
     );
-    let saved: serde_json::Value = serde_json::from_str(&saved).unwrap();
-    assert_eq!(
-        saved["runs"][0]["report"]["request"]["header_names"],
-        serde_json::json!(["authorization", "cookie", "x-api-key", "x-tenant"])
-    );
+    // Saved reports are checked in tests/json_output.rs.
     let printed = format!(
-        "{}{}{saved}",
+        "{}{}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );

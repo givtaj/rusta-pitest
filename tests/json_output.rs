@@ -321,6 +321,41 @@ fn post_report_preserves_config_metrics_and_build_metadata_without_request_secre
 }
 
 #[test]
+fn request_reports_name_sent_headers_without_their_values() {
+    let directory = TempDir::new();
+    let server = Server::start(|_, stream| respond(stream, 200));
+    let output = run(
+        &directory.0,
+        &[
+            "--output",
+            "result.json",
+            "get",
+            &format!("{}/private", server.url),
+            "-H",
+            "Authorization: Bearer header-value-sentinel",
+            "--cookie",
+            "session=cookie-value-sentinel",
+        ],
+        "",
+    );
+    server.finish();
+    assert_exit(&output, 0);
+    let report = directory.report();
+    assert_eq!(
+        report["runs"][0]["report"]["request"]["header_names"],
+        json!(["authorization", "cookie"])
+    );
+    let printed = format!(
+        "{report}{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    for sentinel in ["header-value-sentinel", "cookie-value-sentinel"] {
+        assert!(!printed.contains(sentinel), "a value leaked: {printed}");
+    }
+}
+
+#[test]
 fn profile_reports_preserve_all_routes_and_respect_expected_failure_statuses() {
     for expected_failure in [false, true] {
         let directory = TempDir::new();
