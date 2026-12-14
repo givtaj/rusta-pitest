@@ -47,6 +47,7 @@ RUN --mount=type=bind,target=/src \
        else \
            cp -R examples /out/work/; \
        fi \
+    && mkdir -p /out/work/reports \
     && chmod -R u=rwX,go=rX /out/work \
     && cargo build --locked --release \
     && python3 scripts/generate-notices.py --output-dir /tmp/notices \
@@ -69,7 +70,8 @@ COPY --from=build /out/usr/ /usr/
 COPY --from=build /out/var/ /var/
 # The bundled examples sit in the working directory, so README commands such
 # as `workload run examples/workload.json` work unchanged. Mounting your own
-# folder at /work replaces them.
+# folder at /work replaces them. The empty reports folder belongs to the
+# image's user, so a named volume mounted there starts out writable.
 COPY --from=build --chown=65532:65532 /out/work/ /work/
 WORKDIR /work
 
