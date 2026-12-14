@@ -182,14 +182,15 @@ impl BoundFixtures {
         execute: bool,
     ) -> Result<Self, String> {
         Self::load_with(declarations, execute, |variable| {
-            std::env::var(variable).ok()
+            crate::secret::env_or_file(variable)
+                .map_err(|error| error.code("fixture_environment_missing_or_invalid"))
         })
     }
 
     fn load_with(
         declarations: &BTreeMap<String, FixtureDecl>,
         execute: bool,
-        mut resolve: impl FnMut(&str) -> Option<String>,
+        mut resolve: impl FnMut(&str) -> Result<String, String>,
     ) -> Result<Self, String> {
         if declarations.len() > MAX_FIXTURES {
             return Err("too_many_actor_fixtures".into());
@@ -202,8 +203,7 @@ impl BoundFixtures {
             }
             validate_env_name(&declaration.env)?;
             let (value, request_number) = if execute {
-                let input =
-                    resolve(&declaration.env).ok_or("fixture_environment_missing_or_invalid")?;
+                let input = resolve(&declaration.env)?;
                 if input.len() > MAX_FIXTURE_VALUE_BYTES {
                     return Err("fixture_value_exceeds_limit".into());
                 }
@@ -364,7 +364,7 @@ mod tests {
         }))
         .unwrap();
         let declarations = BTreeMap::from([("value".into(), declaration)]);
-        BoundFixtures::load_with(&declarations, true, |_| Some(value.into()))
+        BoundFixtures::load_with(&declarations, true, |_| Ok(value.into()))
     }
 
     fn fixture_ref() -> FixtureRef {
@@ -479,7 +479,7 @@ mod tests {
             })
             .collect();
         assert_eq!(
-            BoundFixtures::load_with(&declarations, true, |_| Some(literal.clone()))
+            BoundFixtures::load_with(&declarations, true, |_| Ok(literal.clone()))
                 .err()
                 .unwrap(),
             "actor_fixture_bytes_exceed_limit",

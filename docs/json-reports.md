@@ -53,8 +53,9 @@ are ordinary measured outcomes with a non-null report.
 - `request`: HTTP `method`, sanitized `url`, `query_redacted`, `body_bytes`,
   and `header_names`. User information, all query parameters, and fragments are
   omitted from saved URLs. Bodies are not stored. `header_names` lists, sorted
-  and lowercase, the headers added with `-H`, `--header-env`, `--cookie` or
-  `--cookie-env` (cookies appear as `cookie`); their values are never stored. Keep any inputs needed to reproduce the request
+  and lowercase, the headers added with `-H`, `--header-env`, `--header-file`,
+  `--cookie`, `--cookie-env` or `--cookie-file` (cookies appear as `cookie`);
+  their values are never stored. Keep any inputs needed to reproduce the request
   separately; this artifact is not a replay file. URL paths remain visible.
 - `workload`: `mode` (`requests` or `duration`), configured `requests` or
   `duration_secs` (the other is `null`), `requested_concurrency`,

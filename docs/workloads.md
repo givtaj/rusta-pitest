@@ -197,7 +197,12 @@ plan during preflight, before setup or measured traffic. HTTP timeouts cover
 the response transfer, not synchronous schema validation.
 
 Header bindings contain complete header values: an `Authorization` environment
-value must include its `Bearer ` prefix. Cookie and CSRF values are supplied
+value must include its `Bearer ` prefix. Every environment binding, including
+`fixtures`, `body_env` and `idempotency_key_env`, also accepts a file, as Docker
+secrets provide: when `NAME` is not set, `NAME_FILE` may name a file of at most
+64 KiB that holds the value, with trailing line breaks removed. Setting both
+fails with `environment_and_file_both_set`, and an unreadable file with
+`environment_file_unreadable`, before setup or measured traffic. Cookie and CSRF values are supplied
 separately for each actor. Transport/host overrides and case-insensitive header
 collisions are refused, including collisions with `content_type` or
 `idempotency_key_env`. There are at most 64 headers, 8192 bytes per value, and

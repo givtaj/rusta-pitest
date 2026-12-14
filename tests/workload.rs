@@ -436,6 +436,53 @@ fn actors_are_isolated_expected_denials_pass_and_secrets_are_redacted() {
 }
 
 #[test]
+fn environment_bindings_can_name_a_file_instead() {
+    let temp = Temp::new();
+    let server = Server::new();
+    let mut p = plan();
+    p["actors"] = json!({"a":{"headers_env":{"Cookie":"RUSTA_FILE_COOKIE"}}});
+    let cookie_file = temp.0.join("cookie");
+    fs::write(&cookie_file, "session=file-bound-private\n").unwrap();
+    let output = command(&temp, &p, Some(&server))
+        .env_remove("RUSTA_FILE_COOKIE")
+        .env("RUSTA_FILE_COOKIE_FILE", &cookie_file)
+        .output()
+        .unwrap();
+    for text in [&output.stdout, &output.stderr] {
+        assert!(!String::from_utf8_lossy(text).contains("file-bound-private"));
+    }
+    report(output, true);
+    for request in server.seen() {
+        assert_eq!(request.headers["cookie"], "session=file-bound-private");
+    }
+
+    // Both the variable and its file, or a file that cannot be read, stop the
+    // run before setup or measured traffic, without naming either.
+    let both = command(&temp, &p, Some(&server))
+        .env("RUSTA_FILE_COOKIE", "session=env-bound-private")
+        .env("RUSTA_FILE_COOKIE_FILE", &cookie_file)
+        .output()
+        .unwrap();
+    let unreadable = command(&temp, &p, Some(&server))
+        .env_remove("RUSTA_FILE_COOKIE")
+        .env("RUSTA_FILE_COOKIE_FILE", temp.0.join("missing"))
+        .output()
+        .unwrap();
+    let before = server.seen().len();
+    for (output, code) in [
+        (both, "environment_and_file_both_set"),
+        (unreadable, "environment_file_unreadable"),
+    ] {
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            format!("Workload preflight failed: {code}\n")
+        );
+    }
+    assert_eq!(server.seen().len(), before);
+}
+
+#[test]
 fn whole_plan_preflight_and_output_checks_prevent_all_traffic() {
     let temp = Temp::new();
     let server = Server::new();

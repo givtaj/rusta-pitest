@@ -13,6 +13,7 @@ mod plan_error;
 mod profile;
 mod rate;
 mod schema;
+mod secret;
 mod strict_json;
 mod suite_run;
 mod wizard;

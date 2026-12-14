@@ -413,16 +413,27 @@ cargo run --release -- get https://api.example.test/v1/orders \
 | `--header-env` | `--header-env 'Authorization=API_AUTH'` | The header with the variable's whole value |
 | `--cookie`, `-b` | `-b theme=dark` | A cookie with this value |
 | `--cookie-env` | `--cookie-env token=API_TOKEN` | A cookie whose value is the variable's value |
+| `--header-file` | `--header-file 'Authorization=/run/secrets/api_auth'` | The header with the file's contents |
+| `--cookie-file` | `--cookie-file token=/run/secrets/api_token` | A cookie whose value is the file's contents |
+
+The file forms suit Docker secrets, which keep values out of container
+settings, where environment variables are visible. A file is read once before
+any request, at most 64 KiB, with trailing line breaks removed. Every
+environment binding also follows the Docker secrets convention: when
+`API_TOKEN` is not set, `API_TOKEN_FILE` may name a file holding the value.
+That works for `--header-env`, `--cookie-env`, suite `--auth-env`, and a
+workload's `headers_env`, `fixtures`, `body_env` and `idempotency_key_env`.
+Setting both `API_TOKEN` and `API_TOKEN_FILE` is an error.
 
 All cookies share one `Cookie` header, ordered by name; a `-H 'Cookie: …'`
-header cannot be combined with `--cookie` or `--cookie-env`. A header name can
+header cannot be combined with `--cookie`, `--cookie-env` or `--cookie-file`. A header name can
 be given only once. The runner refuses headers it manages itself (`Host`,
 `Content-Length`, `Transfer-Encoding`, `Connection`, `Proxy-Authorization`,
 `TE`, `Upgrade` and similar) and `Set-Cookie`. Values must be printable ASCII;
 cookie values follow the unquoted RFC 6265 grammar (no spaces, quotes, commas,
 semicolons or backslashes). There are at most 64 headers and 8192 bytes per
-value. Errors name the option and variable, never the value, and exit `2`
-before any request is sent. Values typed with `-H` or `--cookie` stay in your
+value. Errors name the option and variable, never the value or a file's path,
+and exit `2` before any request is sent. Values typed with `-H` or `--cookie` stay in your
 shell history; prefer the `-env` forms for credentials. There is no login
 step, cookie jar or token refresh: `Set-Cookie` responses are ignored.
 OpenAPI suites bind declared security schemes with `--auth-env`, and workload

@@ -723,6 +723,87 @@ fn rate_sends_headers_and_cookies_without_saving_their_values() {
     }
 }
 
+#[test]
+fn header_and_cookie_values_can_come_from_files() {
+    let server = Server::start(|_, stream| respond(stream, "200 OK"));
+    let url = server.url.clone();
+    let dir = TempDir::new();
+    // Docker secrets end with a line break when written with echo or an editor.
+    let header_file = dir.0.join("authorization");
+    let cookie_file = dir.0.join("session");
+    let named_file = dir.0.join("tenant");
+    fs::write(&header_file, "Bearer file-header-private\n").unwrap();
+    fs::write(&cookie_file, "file-cookie-private\r\n").unwrap();
+    fs::write(&named_file, "file-tenant-private\n").unwrap();
+    let output = wait(
+        cli(
+            &[
+                "--output",
+                &dir.report_path(),
+                "get",
+                &format!("{}/private", server.url),
+                "--header-file",
+                &format!("Authorization={}", header_file.display()),
+                "--cookie-file",
+                &format!("session={}", cookie_file.display()),
+                "--header-env",
+                "X-Tenant=RUSTA_TENANT",
+            ],
+            &dir,
+        )
+        .env_remove("RUSTA_TENANT")
+        .env("RUSTA_TENANT_FILE", &named_file)
+        .spawn()
+        .unwrap(),
+    );
+    let requests = server.finish();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(requests.len(), 1);
+    let values = |wanted: &str| -> Vec<&str> {
+        requests[0]
+            .headers
+            .iter()
+            .filter(|(name, _)| name == wanted)
+            .map(|(_, value)| value.as_str())
+            .collect()
+    };
+    assert_eq!(values("authorization"), ["Bearer file-header-private"]);
+    assert_eq!(values("cookie"), ["session=file-cookie-private"]);
+    assert_eq!(values("x-tenant"), ["file-tenant-private"]);
+    let report = dir.report();
+    assert_eq!(
+        report["runs"][0]["report"]["request"]["header_names"],
+        serde_json::json!(["authorization", "cookie", "x-tenant"])
+    );
+    for printed in [stdout(&output), stderr(&output), dir.report_text()] {
+        for private in [
+            "file-header-private",
+            "file-cookie-private",
+            "file-tenant-private",
+        ] {
+            assert!(!printed.contains(private), "{printed}");
+        }
+    }
+
+    // A file that cannot be read stops the run before any request.
+    let output = run(
+        &[
+            "get",
+            &format!("{url}/never"),
+            "--header-file",
+            "Authorization=/nonexistent/file-path-private",
+        ],
+        &dir,
+    );
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let error = stderr(&output);
+    assert!(
+        error.contains("--header-file authorization: the file cannot be read"),
+        "{error}"
+    );
+    assert!(!error.contains("file-path-private"), "{error}");
+}
+
 /// `--rate` holds its plan and JSON body in memory: nothing appears in the
 /// CLI's temporary directory while a POST run is in flight. SIGTERM ends the
 /// run at once and publishes no report. (SIGHUP is not tested: a runner

@@ -476,8 +476,8 @@ fn authentication_alternative(
             }
             // Preview has the same name/conflict checks without reading secrets.
             let value = if execute {
-                let secret =
-                    std::env::var(variable).map_err(|_| "authentication_environment_missing")?;
+                let secret = crate::secret::env_or_file(variable)
+                    .map_err(|error| error.code("authentication_environment_missing"))?;
                 if !crate::cookie::valid_value(&secret) {
                     return Err("authentication_cookie_value_invalid".into());
                 }
@@ -512,8 +512,8 @@ fn authentication_alternative(
         }
         // Preview checks binding names only. Secret values are loaded exclusively for execution.
         if execute {
-            let secret =
-                std::env::var(variable).map_err(|_| "authentication_environment_missing")?;
+            let secret = crate::secret::env_or_file(variable)
+                .map_err(|error| error.code("authentication_environment_missing"))?;
             if secret.is_empty() {
                 return Err("authentication_environment_empty".into());
             }
