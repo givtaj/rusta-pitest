@@ -490,14 +490,17 @@ mod tests {
         assert_eq!(printed, report);
         // A report without a run ID gets the command's.
         let mut out = Vec::new();
-        finish_json_report(
-            json!({"kind": "suite", "passed": true}),
-            None,
-            &mut out,
-            true,
-            &stamp,
-        )
-        .unwrap();
+        assert_eq!(
+            finish_json_report(
+                json!({"kind": "suite", "passed": true}),
+                None,
+                &mut out,
+                true,
+                &stamp,
+            )
+            .unwrap(),
+            ExitCode::SUCCESS
+        );
         let printed: serde_json::Value = serde_json::from_slice(&out).unwrap();
         assert_eq!(printed["run_id"], stamp.id);
     }
