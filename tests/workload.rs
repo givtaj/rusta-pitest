@@ -591,6 +591,43 @@ fn phase_attribution_and_threshold_exit_status_are_explicit() {
     assert_eq!(r["thresholds"][0]["reason"], "insufficient_samples");
 }
 
+/// The last stderr line, which names the run's result, ID and times.
+fn last_line(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr)
+        .lines()
+        .last()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+#[test]
+fn every_run_ends_with_its_result_run_id_and_times() {
+    let temp = Temp::new();
+    let server = Server::new();
+    let mut failing = plan();
+    failing["requests"]["read"]["path"] = json!("/failure");
+    for (p, target, success, result) in [
+        (plan(), Some(&server), true, "PASS"),
+        (failing, Some(&server), false, "FAIL"),
+        (plan(), None, true, "PREVIEW"),
+    ] {
+        let output = command(&temp, &p, target).output().unwrap();
+        let last = last_line(&output);
+        let r = report(output, success);
+        let run_id = r["run_id"].as_str().unwrap();
+        assert!(run_id.starts_with("run-"), "{run_id}");
+        let prefix = format!("Result: {result} | run {run_id} | started ");
+        assert!(last.starts_with(&prefix), "{last}");
+        let (started, ended) = last[prefix.len()..].split_once(" | ended ").unwrap();
+        for time in [started, ended] {
+            // 2026-12-14 16:59:11 UTC
+            assert_eq!(time.len(), 23, "{last}");
+            assert!(time.ends_with(" UTC"), "{last}");
+        }
+        assert!(started <= ended, "{last}");
+    }
+}
+
 #[test]
 fn failed_sequence_stops_and_body_timeout_is_not_a_complete_http_response() {
     let temp = Temp::new();
@@ -650,15 +687,28 @@ fn interruption_publishes_complete_accounting_and_incomplete_capture() {
         child.kill().unwrap();
         panic!("workload failed to stop after interrupt");
     }
+    let stderr = fs::read(err_path).unwrap();
+    let last = String::from_utf8_lossy(&stderr)
+        .lines()
+        .last()
+        .unwrap_or_default()
+        .to_owned();
     let r = report(
         Output {
             status: child.wait().unwrap(),
             stdout: fs::read(out_path).unwrap(),
-            stderr: fs::read(err_path).unwrap(),
+            stderr,
         },
         false,
     );
     reconcile(&r);
+    assert!(
+        last.starts_with(&format!(
+            "Result: FAIL (interrupted) | run {} | started ",
+            r["run_id"].as_str().unwrap()
+        )),
+        "{last}"
+    );
     assert_eq!(r["interrupted"], true);
     assert_eq!(r["counts"]["offered"], 600);
     assert_eq!(r["evidence"]["complete"], false);

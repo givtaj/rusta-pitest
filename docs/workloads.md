@@ -544,7 +544,8 @@ there. An inconclusive result usually means the requested rate is above what
 this machine can schedule. Lower the rate or run from a less loaded machine,
 then repeat.
 
-The `run_id` identifies a report. `wall_anchor_unix_ms` associates measured
+The `run_id` identifies a report and matches the `Result:` line printed last
+on stderr; capacity and suite reports carry one too. `wall_anchor_unix_ms` associates measured
 offset zero with wall time for external correlation; durations and evidence
 offsets use the monotonic clock and do not depend on wall-clock adjustments.
 Evidence records contain request/sequence IDs, actor, operation, group, phase,

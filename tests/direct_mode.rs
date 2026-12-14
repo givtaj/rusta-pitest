@@ -512,6 +512,15 @@ fn rate_accepts_fractions_of_one_request_per_second() {
         .collect();
     assert_eq!(scheduled, [0.0, 400.0, 800.0, 1200.0, 1600.0], "{report}");
     assert_passes_unless_unsent(&output, &report, unsent);
+    // The last line names the result and the run the saved report carries.
+    let errors = stderr(&output);
+    let last = errors.lines().last().unwrap();
+    let result = report["verdict"].as_str().unwrap().to_ascii_uppercase();
+    let prefix = format!(
+        "Result: {result} | run {} | started ",
+        report["run_id"].as_str().unwrap()
+    );
+    assert!(last.starts_with(&prefix), "{last}");
 }
 
 #[test]

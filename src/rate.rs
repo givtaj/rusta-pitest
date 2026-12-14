@@ -151,6 +151,7 @@ pub async fn run(
     options: Options,
     json: Option<String>,
     headers: HeaderMap,
+    run_id: &str,
 ) -> Result<Value, String> {
     let Options { url, run, .. } = options;
     let rate = run.rate.ok_or("--rate is missing")?;
@@ -183,6 +184,7 @@ pub async fn run(
         duration_ms: u64::from(duration_secs) * 1000,
         slots: usize::from(in_flight),
         timeout_ms: u64::from(run.timeout_ms),
+        run_id: run_id.to_owned(),
     })
     .await
     .map_err(explain)?;

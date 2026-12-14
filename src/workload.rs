@@ -51,6 +51,8 @@ pub struct Options {
     pub operations: Vec<String>,
     pub report_checks: Vec<String>,
     pub allow_writes: bool,
+    /// Names the run in its report and the command's final summary line.
+    pub run_id: String,
 }
 
 #[derive(Deserialize)]
@@ -1462,6 +1464,7 @@ pub struct Direct {
     /// Request slots: one actor each, holding at most one request at a time.
     pub slots: usize,
     pub timeout_ms: u64,
+    pub run_id: String,
 }
 
 /// Run a [`Direct`] request with the same validation and scheduler as a plan
@@ -1521,6 +1524,7 @@ fn direct_plan(direct: Direct) -> Result<(Plan, Options), String> {
         operations: vec![ID.to_owned()],
         report_checks: Vec::new(),
         allow_writes: direct.allow_writes,
+        run_id: direct.run_id,
     };
     Ok((plan, options))
 }
@@ -1579,7 +1583,7 @@ async fn run_plan(plan: Plan, options: Options, executor: Executor) -> Result<Va
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis();
-    let run_id = format!("run-{}-{}", wall_anchor, std::process::id());
+    let run_id = &options.run_id;
     let engine = Engine {
         plan: &plan,
         prepared: &prepared,
@@ -2354,6 +2358,7 @@ mod tests {
                         operations: vec!["read".into()],
                         report_checks: vec![],
                         allow_writes: false,
+                        run_id: "run-unit-test".into(),
                     };
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -2951,6 +2956,7 @@ mod tests {
             duration_ms: 1000,
             slots: 4,
             timeout_ms: 500,
+            run_id: "run-direct-test".into(),
         };
         let mut request = RequestSpec::literal("POST", "/write", vec![("k".into(), "v".into())]);
         request.content_type = Some("application/json".into());

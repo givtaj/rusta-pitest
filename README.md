@@ -469,9 +469,27 @@ cargo run --locked --release -- --output guided-run.json wizard
 ```
 
 Failed benchmarks also save reports and retain exit code `1`. Existing files are
-never overwritten; use a new filename for each run. Output preparation happens
-before traffic. Wizard cancellation creates no report. `catalogue` and
-`profile --dry-run` cannot be combined with `--output`.
+never overwritten. To keep one command that saves every run, put `{run_id}` or
+`{time}` in the filename: `--output 'reports/check-{time}.json'` saves
+`reports/check-20261214T165911Z.json`, the run's start in UTC, and
+`--output 'reports/{run_id}.json'` uses the run ID that the report and the
+summary line carry. Quote the path so that the shell leaves the braces alone.
+Output preparation happens before traffic. Wizard cancellation creates no
+report. `catalogue` and `profile --dry-run` cannot be combined with `--output`.
+
+Every run that produces a result ends with one summary line on stderr, after
+the report, so that logs that keep earlier runs, such as a restarted
+container's, show which result is new:
+
+```text
+Result: PASS | run run-1797267551250-7 | started 2026-12-14 16:59:11 UTC | ended 2026-12-14 16:59:12 UTC
+```
+
+The result is `PASS`, `FAIL`, `INCONCLUSIVE` (exit `3`) or `PREVIEW` (nothing
+was sent), with `(interrupted)` after an interrupted run and `(report not
+saved)` when `--output` failed. Every JSON report has the same `run_id`. A
+command that stops before sending, such as a plan with an error, prints its
+error instead.
 
 Saved URLs omit credentials, queries, and fragments; request bodies are omitted.
 See [JSON report format](docs/json-reports.md) for the schema, units, build

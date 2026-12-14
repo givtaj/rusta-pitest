@@ -569,6 +569,11 @@ fn invalid_output_destinations_and_non_benchmark_commands_fail_without_traffic()
             "Cannot prepare JSON report:",
         ),
         (
+            vec!["get", url.as_str(), "--output", "check-{date}.json"],
+            2,
+            "--output has an unknown placeholder {date}; use {run_id} or {time}",
+        ),
+        (
             vec!["catalogue", "--output", "result.json"],
             2,
             "--output requires a benchmark",
@@ -713,7 +718,95 @@ fn demo_checks_loopback_once_and_reports_a_real_status_mismatch() {
         assert_eq!(report["metrics"]["status_counts"], json!({"200": 1}));
         assert_arithmetic(report);
         assert_eq!(directory.files(), ["result.json"]);
+        let summary = summary(&output);
+        assert_eq!(summary.result, verdict);
+        assert_eq!(document["run_id"], summary.run_id);
     }
+}
+
+/// The fields of a run's last stderr line:
+/// `Result: PASS | run ID | started YYYY-MM-DD hh:mm:ss UTC | ended … UTC`.
+struct Summary {
+    result: String,
+    run_id: String,
+}
+
+fn summary(output: &Output) -> Summary {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let last = stderr.lines().last().expect("a summary line");
+    let fields: Vec<&str> = last.split(" | ").collect();
+    assert_eq!(fields.len(), 4, "{last}");
+    for (field, label) in [(fields[2], "started "), (fields[3], "ended ")] {
+        let time = field.strip_prefix(label).expect(label);
+        let bytes = time.as_bytes();
+        assert_eq!(time.len(), "2026-12-14 16:59:11 UTC".len(), "{last}");
+        assert!(time.ends_with(" UTC"), "{last}");
+        assert_eq!(
+            (bytes[4], bytes[7], bytes[10], bytes[13], bytes[16]),
+            (b'-', b'-', b' ', b':', b':'),
+            "{last}"
+        );
+    }
+    assert!(fields[2][8..] <= fields[3][6..], "{last}");
+    let run_id = fields[1].strip_prefix("run run-").expect("run ID");
+    let (millis, pid) = run_id.split_once('-').expect("run-MS-PID");
+    assert!(
+        millis.parse::<u64>().is_ok() && pid.parse::<u32>().is_ok(),
+        "{last}"
+    );
+    Summary {
+        result: fields[0]
+            .strip_prefix("Result: ")
+            .expect("result")
+            .to_owned(),
+        run_id: format!("run-{run_id}"),
+    }
+}
+
+#[test]
+fn a_fixed_output_command_saves_each_run_under_its_own_name() {
+    let directory = TempDir::new();
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        let output = run(
+            &directory.0,
+            &["demo", "--output", "check-{run_id}.json"],
+            "",
+        );
+        assert_exit(&output, 0);
+        let summary = summary(&output);
+        assert_eq!(summary.result, "PASS");
+        let name = format!("check-{}.json", summary.run_id);
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(&format!("JSON report: {name}")),
+            "{output:?}"
+        );
+        ids.push(summary.run_id);
+    }
+    assert_ne!(ids[0], ids[1]);
+    let mut expected: Vec<String> = ids.iter().map(|id| format!("check-{id}.json")).collect();
+    expected.sort();
+    assert_eq!(directory.files(), expected);
+
+    let directory = TempDir::new();
+    let output = run(&directory.0, &["demo", "--output", "at-{time}.json"], "");
+    assert_exit(&output, 0);
+    let files = directory.files();
+    assert_eq!(files.len(), 1);
+    // at-20261214T165911Z.json
+    let stamp = files[0]
+        .strip_prefix("at-")
+        .and_then(|name| name.strip_suffix("Z.json"))
+        .expect("time placeholder");
+    let (date, time) = stamp.split_once('T').expect("date and time");
+    assert!(
+        date.len() == 8 && date.bytes().all(|byte| byte.is_ascii_digit()),
+        "{stamp}"
+    );
+    assert!(
+        time.len() == 6 && time.bytes().all(|byte| byte.is_ascii_digit()),
+        "{stamp}"
+    );
 }
 
 #[test]

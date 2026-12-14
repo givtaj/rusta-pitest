@@ -33,6 +33,7 @@ the existing benchmark exit codes remain unchanged. Failure to save exits `1`.
 | Field | Meaning |
 | --- | --- |
 | `schema_version` | Integer `1`; consumers should check this before parsing |
+| `run_id` | This run's ID, as in the final `Result:` line on stderr and the `{run_id}` filename placeholder |
 | `runner` | Build identity described below |
 | `kind` | `request` or `profile` |
 | `profile` | `null` for direct/target requests; SleepAPI name, scenario (or `null`), resolved `delay_ms` and `status_code` otherwise |
@@ -106,6 +107,11 @@ This metadata describes the runner, not the server being measured.
 ## File behavior
 
 The destination must be a new filename in an existing writable directory.
+`{run_id}` and `{time}` in the path are replaced before the file is prepared:
+`{time}` with the run's start in UTC as `20261214T165911Z`, and `{run_id}` with
+the run ID the report carries. Any other `{name}` is refused with exit `2`, and
+braces that do not enclose a name stay as written. With a placeholder, one
+fixed command, such as a Compose service's, saves every run to its own file.
 Preparation fails before sending requests for an existing destination or an
 unavailable parent. The completed report is published atomically without
 replacing a file that appeared during the run. This uses a temporary file and
