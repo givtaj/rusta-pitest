@@ -1,6 +1,6 @@
 use std::{
     fs::{self, File, OpenOptions},
-    io::{self, Write},
+    io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -227,6 +227,9 @@ impl Drop for ReportFile {
     }
 }
 
+/// How long the summary waits for a log reader to drain stdout.
+const LOG_SETTLE: std::time::Duration = std::time::Duration::from_millis(100);
+
 /// One command's run: its ID and start time. Reports carry the ID, the final
 /// summary line names both, and `--output` can put either in its filename.
 pub struct RunStamp {
@@ -255,8 +258,17 @@ impl RunStamp {
     }
 
     /// Print the summary on stderr after everything already written to stdout.
+    ///
+    /// Docker and most CI runners read stdout and stderr through separate
+    /// pipes and timestamp each line as they read it, so a line written to
+    /// stderr right after a long report on stdout can be logged before the
+    /// report's last lines. When stdout is not a terminal, a short pause lets
+    /// the reader finish the report first, so the summary is the last line.
     pub fn print_summary(&self, out: &mut impl Write, result: &str) {
         let _ = out.flush();
+        if !io::stdout().is_terminal() {
+            std::thread::sleep(LOG_SETTLE);
+        }
         eprintln!("{}", self.summary(result));
     }
 
