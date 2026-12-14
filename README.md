@@ -413,16 +413,27 @@ cargo run --release -- get https://api.example.test/v1/orders \
 | `--header-env` | `--header-env 'Authorization=API_AUTH'` | The header with the variable's whole value |
 | `--cookie`, `-b` | `-b theme=dark` | A cookie with this value |
 | `--cookie-env` | `--cookie-env token=API_TOKEN` | A cookie whose value is the variable's value |
+| `--header-file` | `--header-file 'Authorization=/run/secrets/api_auth'` | The header with the file's contents |
+| `--cookie-file` | `--cookie-file token=/run/secrets/api_token` | A cookie whose value is the file's contents |
+
+The file forms suit Docker secrets, which keep values out of container
+settings, where environment variables are visible. A file is read once before
+any request, at most 64 KiB, with trailing line breaks removed. Every
+environment binding also follows the Docker secrets convention: when
+`API_TOKEN` is not set, `API_TOKEN_FILE` may name a file holding the value.
+That works for `--header-env`, `--cookie-env`, suite `--auth-env`, and a
+workload's `headers_env`, `fixtures`, `body_env` and `idempotency_key_env`.
+Setting both `API_TOKEN` and `API_TOKEN_FILE` is an error.
 
 All cookies share one `Cookie` header, ordered by name; a `-H 'Cookie: …'`
-header cannot be combined with `--cookie` or `--cookie-env`. A header name can
+header cannot be combined with `--cookie`, `--cookie-env` or `--cookie-file`. A header name can
 be given only once. The runner refuses headers it manages itself (`Host`,
 `Content-Length`, `Transfer-Encoding`, `Connection`, `Proxy-Authorization`,
 `TE`, `Upgrade` and similar) and `Set-Cookie`. Values must be printable ASCII;
 cookie values follow the unquoted RFC 6265 grammar (no spaces, quotes, commas,
 semicolons or backslashes). There are at most 64 headers and 8192 bytes per
-value. Errors name the option and variable, never the value, and exit `2`
-before any request is sent. Values typed with `-H` or `--cookie` stay in your
+value. Errors name the option and variable, never the value or a file's path,
+and exit `2` before any request is sent. Values typed with `-H` or `--cookie` stay in your
 shell history; prefer the `-env` forms for credentials. There is no login
 step, cookie jar or token refresh: `Set-Cookie` responses are ignored.
 OpenAPI suites bind declared security schemes with `--auth-env`, and workload
@@ -437,7 +448,7 @@ plans bind per-actor headers and cookies with `headers_env`.
 | `--requests`, `-n` | `1` | Total requests when no duration is given |
 | `--duration-secs` | None | Seconds to keep starting requests; conflicts with explicit `--requests` |
 | `--concurrency`, `-c` | `1` | Maximum simultaneous requests; capped at request count only in count mode. With `--rate`, the number of request slots (default and maximum 128) |
-| `--rate` | None | Start requests at this fixed rate per second (open loop), 1 to 2,000; requires `--duration-secs`. See [fixed-rate runs](#fixed-rate-runs-for-latency-work) |
+| `--rate` | None | Start requests at this fixed rate per second (open loop), above 0 and up to 2,000, such as `20` or `0.5`; requires `--duration-secs`. See [fixed-rate runs](#fixed-rate-runs-for-latency-work) |
 | `--timeout-ms` | `5000` | Timeout through the full response body |
 | `--expect-status` | Any 2xx for `get`/`post`; preset status for `target` | Require an exact HTTP status; an explicit value overrides a preset |
 
@@ -469,9 +480,27 @@ cargo run --locked --release -- --output guided-run.json wizard
 ```
 
 Failed benchmarks also save reports and retain exit code `1`. Existing files are
-never overwritten; use a new filename for each run. Output preparation happens
-before traffic. Wizard cancellation creates no report. `catalogue` and
-`profile --dry-run` cannot be combined with `--output`.
+never overwritten. To keep one command that saves every run, put `{run_id}` or
+`{time}` in the filename: `--output 'reports/check-{time}.json'` saves
+`reports/check-20261214T165911Z.json`, the run's start in UTC, and
+`--output 'reports/{run_id}.json'` uses the run ID that the report and the
+summary line carry. Quote the path so that the shell leaves the braces alone.
+Output preparation happens before traffic. Wizard cancellation creates no
+report. `catalogue` and `profile --dry-run` cannot be combined with `--output`.
+
+Every run that produces a result ends with one summary line on stderr, after
+the report, so that logs that keep earlier runs, such as a restarted
+container's, show which result is new:
+
+```text
+Result: PASS | run run-1797267551250-7 | started 2026-12-14 16:59:11 UTC | ended 2026-12-14 16:59:12 UTC
+```
+
+The result is `PASS`, `FAIL`, `INCONCLUSIVE` (exit `3`) or `PREVIEW` (nothing
+was sent), with `(interrupted)` after an interrupted run and `(report not
+saved)` when `--output` failed. Every JSON report has the same `run_id`. A
+command that stops before sending, such as a plan with an error, prints its
+error instead.
 
 Saved URLs omit credentials, queries, and fragments; request bodies are omitted.
 See [JSON report format](docs/json-reports.md) for the schema, units, build
@@ -537,8 +566,10 @@ or `target`:
 rusta-pitest get https://api.example.test/health --rate 50 --duration-secs 30
 ```
 
-`--rate PER_SEC` (1 to 2,000) requires `--duration-secs`. The range is what the
-option accepts, not a promise about what this machine can sustain. An offer this
+`--rate PER_SEC` requires `--duration-secs`. It accepts any rate above 0 and up
+to 2,000 with at most 6 decimal places, so `--rate 0.5` starts one request every
+2 seconds. The range is what the option accepts, not a promise about what this
+machine can sustain. An offer this
 client could not start on schedule is unsent as `scheduler_late`; a run that lost
 offers only that way prints `Verdict: INCONCLUSIVE` and exits `3`, because that
 is a limit of this client, not a result about the target.

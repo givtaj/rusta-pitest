@@ -2,6 +2,40 @@
 
 ## Unreleased
 
+- Plan errors name the field and what it accepts. A refused workload or
+  capacity plan used to report only a code such as
+  `invalid_workload_structure`; it now adds the field's path and the accepted
+  form, such as `phases[0].rates.load: expected a number of arrivals per second
+  from 0 to 2000 with at most 6 decimal places …; found a negative number`.
+  Every validation rule names its field and range. The code stays first, before
+  a colon, so scripts can still match it. Values found in the plan are never
+  repeated. See [Plan errors](docs/workloads.md#plan-errors).
+- Rates below one per second. Workload phase rates and `--rate` accept up to 6
+  decimal places: `0.25` offers one request every 4 seconds. Whole rates
+  schedule exactly as before and stay integers in reports.
+- Every run that produces a result ends with one line on stderr naming the
+  result, the run ID and the start and end time in UTC:
+  `Result: PASS | run run-… | started 2026-12-14 16:59:11 UTC | ended …`.
+  Logs that keep earlier runs, such as a restarted container's, show which
+  result is new. Request, profile, suite and capacity reports now carry
+  `run_id` too; workload and `--rate` reports use the same ID.
+- `--output` accepts `{run_id}` and `{time}` (the run's UTC start, such as
+  `20261214T165911Z`) in the path, so one fixed command saves every run to its
+  own file. Unknown `{name}` placeholders are refused before any request.
+- `get` and `post` accept `--header-file NAME=PATH` and
+  `--cookie-file NAME=PATH` to read a value from a file, such as a Docker
+  secret. Every environment binding also accepts `NAME_FILE` naming a file
+  when `NAME` is not set: `--header-env`, `--cookie-env`, suite `--auth-env`,
+  and a workload's `headers_env`, `fixtures`, `body_env` and
+  `idempotency_key_env`. Setting both is an error. Files are capped at 64 KiB
+  and lose only trailing line breaks; errors never show the value or the path.
+- Workload reports add `sequence_latency`, the p50, p95, p99 and maximum time
+  of whole sequences, from the first step's start to the end of the last step
+  that ran, and `sequence_series` with the same per sequence group and phase.
+- The image has an empty `/work/reports` folder owned by its user, so a named
+  volume mounted there is writable. [Docker](docs/docker.md#keep-a-check-you-can-rerun)
+  adds a Compose example that keeps a rerunnable check, its reports in a
+  volume, and its credential in a Compose secret.
 - `get` and `post` send extra request headers and cookies, with or without
   `--rate`: `-H`/`--header 'Name: value'` (curl style), `--header-env
   NAME=ENV_VAR`, `-b`/`--cookie NAME=VALUE`, and `--cookie-env NAME=ENV_VAR`.

@@ -190,6 +190,10 @@ def main():
 
     closed = sorted(name for name, member in work.items() if shut(member))
     require(not closed, f"working directory entries with an unexpected owner or mode: {closed}")
+    # A named volume mounted at /work/reports copies this folder's owner.
+    reports = work.get("work/reports")
+    require(reports is not None and reports.isdir() and (reports.uid, reports.gid) == (65532, 65532),
+            "the image has no /work/reports folder owned by its user")
 
     default = run()
     require(default.returncode == 0 and "Usage:" in default.stdout, "default command did not print help")

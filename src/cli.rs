@@ -196,10 +196,11 @@ pub struct RunOptions {
     #[arg(short = 'c', long, value_parser = clap::value_parser!(u16).range(1..))]
     pub concurrency: Option<u16>,
     /// Start requests at this fixed rate per second (open loop), whatever the
-    /// server's speed; recommended for latency work. Requires --duration-secs.
+    /// server's speed; recommended for latency work. Fractions such as 0.5
+    /// (one every 2 seconds) are allowed. Requires --duration-secs.
     /// A run that lost offers only to this client's scheduling exits 3
-    #[arg(long, requires = "duration_secs", conflicts_with = "requests", value_name = "PER_SEC", value_parser = clap::value_parser!(u32).range(1..=i64::from(crate::rate::MAX_RATE)))]
-    pub rate: Option<u32>,
+    #[arg(long, requires = "duration_secs", conflicts_with = "requests", value_name = "PER_SEC", value_parser = parse_rate)]
+    pub rate: Option<crate::workload::Rate>,
     /// Per-request timeout, including the full response body
     #[arg(long, default_value_t = 5000, value_parser = clap::value_parser!(u32).range(1..))]
     pub timeout_ms: u32,
@@ -231,6 +232,20 @@ pub(crate) fn redacted_url(url: &Url) -> Url {
 pub(crate) fn parse_json(input: &str) -> Result<String, String> {
     crate::strict_json::parse_json(input.as_bytes())?;
     Ok(input.to_owned())
+}
+
+/// A `--rate` value: arrivals per second above 0 and up to the engine's
+/// ceiling, whole or with up to six decimal places.
+pub(crate) fn parse_rate(input: &str) -> Result<crate::workload::Rate, String> {
+    crate::workload::Rate::parse(input)
+        .filter(|rate| !rate.is_zero() && !rate.exceeds(crate::rate::MAX_RATE))
+        .ok_or_else(|| {
+            format!(
+                "expected requests per second above 0 and up to {}, with at most 6 decimal \
+                 places, such as 20 or 0.5 (one every 2 seconds)",
+                crate::rate::MAX_RATE
+            )
+        })
 }
 
 pub(crate) fn parse_status(input: &str) -> Result<u16, String> {

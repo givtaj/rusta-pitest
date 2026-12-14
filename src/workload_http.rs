@@ -270,7 +270,8 @@ pub fn prepare(
         }
         validate_env_name(variable)?;
         let value = if execute {
-            let secret = std::env::var(variable).map_err(|_| "header_environment_missing")?;
+            let secret = crate::secret::env_or_file(variable)
+                .map_err(|error| error.code("header_environment_missing"))?;
             secret_header(&secret)?
         } else {
             HeaderValue::from_static("preview")
@@ -292,7 +293,8 @@ pub fn prepare(
     if let Some(variable) = &spec.idempotency_key_env {
         validate_env_name(variable)?;
         let value = if execute {
-            let secret = std::env::var(variable).map_err(|_| "idempotency_environment_missing")?;
+            let secret = crate::secret::env_or_file(variable)
+                .map_err(|error| error.code("idempotency_environment_missing"))?;
             secret_header(&secret)?
         } else {
             HeaderValue::from_static("preview")
@@ -314,7 +316,8 @@ pub fn prepare(
     *request.headers_mut() = headers;
     if execute {
         let body = if let Some(variable) = &spec.body_env {
-            let body = std::env::var(variable).map_err(|_| "body_environment_missing")?;
+            let body = crate::secret::env_or_file(variable)
+                .map_err(|error| error.code("body_environment_missing"))?;
             if body.len() > MAX_BODY_BYTES {
                 return Err("body_exceeds_65536_byte_limit".into());
             }

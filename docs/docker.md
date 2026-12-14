@@ -194,7 +194,11 @@ docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/out" \
 
 Pass credentials for workloads and suites with `--env NAME` (which forwards
 the variable from your shell without writing its value in the command) or
-`--env-file`.
+`--env-file`. `docker inspect` shows those values in the container's settings.
+To keep a value out of them, mount a file that holds it and set `NAME_FILE` to
+the file's path inside the container instead of `NAME`; for `get` and `post`,
+`--header-file` and `--cookie-file` read a file directly. The
+[Compose example](#keep-a-check-you-can-rerun) does this with a Compose secret.
 
 ## Use it in Docker Compose
 
@@ -223,6 +227,103 @@ stops the API afterwards. The health check shown needs `curl` inside your API
 image; use whatever probe your image has. For a workload or a `--rate` run,
 give the `check` service `stop_grace_period: 60s`, so that
 [stopping it](#stop-a-run) leaves time for the report.
+
+### Keep a check you can rerun
+
+This setup keeps the check as one container that stays listed after it exits,
+reruns the same command, keeps every report in a named volume and reads a
+credential from a Compose secret instead of an environment variable. It needs
+an image from after `0.1.0-alpha.12`, such as `main`.
+
+```yaml
+services:
+  api:
+    image: your-api
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:8000/health"]
+      interval: 2s
+      retries: 15
+
+  check:
+    image: ghcr.io/givtaj/rusta-pitest:main
+    command:
+      - workload
+      - run
+      - /plans/orders.json
+      - --execute
+      - --base-url
+      - http://api:8000
+      - --operation
+      - orders
+      - --output
+      - reports/orders-{time}.json
+    volumes:
+      - ./plans:/plans:ro
+      - reports:/work/reports
+    environment:
+      API_COOKIE_FILE: /run/secrets/api_cookie
+    secrets:
+      - api_cookie
+    depends_on:
+      api:
+        condition: service_healthy
+    stop_grace_period: 60s
+
+secrets:
+  api_cookie:
+    file: ./api_cookie.txt
+
+volumes:
+  reports:
+```
+
+Next to `compose.yaml`, save the plan as `plans/orders.json`. It sends one
+`GET /orders` every 2 seconds for a minute with the cookie from the secret:
+
+```json
+{
+  "workload_version": 1,
+  "actors": {"reader": {"headers_env": {"Cookie": "API_COOKIE"}}},
+  "requests": {"orders": {"method": "GET", "path": "/orders", "expect_status": 200}},
+  "groups": {"checks": {"actors": ["reader"], "max_in_flight": 1, "requests": ["orders"]}},
+  "phases": [{"name": "steady", "duration_ms": 60000, "rates": {"checks": 0.5}}],
+  "max_in_flight": 1
+}
+```
+
+Put the whole `Cookie` value, such as `session=abc123`, in `api_cookie.txt`;
+a trailing line break is ignored. `API_COOKIE` itself stays unset: when a
+variable is missing, the CLI reads the file that `API_COOKIE_FILE` names, so
+container settings show the file's path and never the value. Compose mounts
+the file as it is on disk, and the image's user `65532` must be able to read
+it. If the run stops with `environment_file_unreadable`, run
+`sudo chown 65532 api_cookie.txt` on Linux to keep it private to that user, or
+`chmod 644 api_cookie.txt` if every account on the machine may read it. For
+`get` or `post`, `--cookie-file session=/run/secrets/api_cookie` reads the
+cookie's value from a secret directly, and `--header-file` does the same for a
+header.
+
+How each part behaves:
+
+- `docker compose up --exit-code-from check` runs the check and exits with its
+  result. Run the same command again to repeat the check: Compose starts the
+  same `check` container again, so it stays listed in `docker compose ps -a`
+  with its last exit code. A changed `compose.yaml` or a newly pulled image
+  replaces the container, and its earlier logs with it.
+- `{time}` in `--output` becomes the run's start in UTC, such as
+  `orders-20261214T165911Z.json`, so the fixed command saves every run to a
+  new file. `{run_id}` works too. Without a placeholder, the second run would
+  stop because the report already exists.
+- The image has an empty `/work/reports` folder owned by its user, so the named
+  volume mounted there starts out writable. Reports stay in the volume when the
+  container is removed. To copy them out, from the same folder:
+  `docker compose cp check:/work/reports/. ./reports/`. This works while the
+  container exists, running or not.
+- The container's log keeps every run. Each run ends with a line such as
+  `Result: PASS | run run-1797267551250-7 | started 2026-12-14 16:59:11 UTC | ended 2026-12-14 17:00:12 UTC`,
+  and the report saved in the volume carries the same `run_id`. To see the
+  results of every run kept in the log:
+  `docker compose logs --no-log-prefix check | grep '^Result:'`.
 
 ## Build your own image
 

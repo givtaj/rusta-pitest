@@ -146,7 +146,9 @@ cargo run -- suite run /tmp/api.suite.json \
 ```
 
 `TEST_SESSION_VALUE` contains only the cookie value, not `session_id=value`, a
-`Cookie` header, or `Set-Cookie` attributes. The cookie name comes from the
+`Cookie` header, or `Set-Cookie` attributes. When `TEST_SESSION_VALUE` is not
+set, `TEST_SESSION_VALUE_FILE` may name a file holding the value instead, as
+Docker secrets provide; trailing line breaks are removed. The cookie name comes from the
 reviewed contract. Do not put a credential value on the command line or in the
 suite. Cookie environment-variable names must match
 `[A-Za-z_][A-Za-z0-9_]*` and be at most 256 ASCII characters. Cookie values are

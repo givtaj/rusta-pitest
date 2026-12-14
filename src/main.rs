@@ -9,9 +9,11 @@ mod headers;
 mod model;
 mod openapi;
 mod output;
+mod plan_error;
 mod profile;
 mod rate;
 mod schema;
+mod secret;
 mod strict_json;
 mod suite_run;
 mod wizard;
@@ -56,7 +58,14 @@ async fn run(cli: Cli, out: &mut impl Write) -> io::Result<ExitCode> {
             )
             .exit();
     }
-    let destination = cli.output.as_deref();
+    let stamp = output::RunStamp::start();
+    let destination = match cli.output.as_deref().map(|path| stamp.expand(path)) {
+        Some(Err(error)) => Cli::command()
+            .error(ErrorKind::ValueValidation, error)
+            .exit(),
+        expanded => expanded.transpose().expect("checked above"),
+    };
+    let destination = destination.as_deref();
     let (method, options, json) = match cli.command {
         Some(Command::Demo { expect_status }) => {
             let file = match prepare_report(destination) {
@@ -67,7 +76,7 @@ async fn run(cli: Cli, out: &mut impl Write) -> io::Result<ExitCode> {
             if let Ok(report) = &result {
                 report.print_verdict(out, &Method::GET, "/health", Some(expect_status))?;
             }
-            return finish_request(result, file, out);
+            return finish_request(result, file, out, &stamp);
         }
         Some(Command::Openapi {
             command:
@@ -83,12 +92,12 @@ async fn run(cli: Cli, out: &mut impl Write) -> io::Result<ExitCode> {
         Some(Command::Suite {
             command: cli::SuiteCommand::Run(options),
         }) => {
-            return run_suite(options, destination, out).await;
+            return run_suite(options, destination, out, &stamp).await;
         }
         Some(Command::Workload {
             command: cli::WorkloadCommand::Run(options),
         }) => {
-            return run_workload(options, destination, out).await;
+            return run_workload(options, destination, out, &stamp).await;
         }
         Some(Command::Workload {
             command: cli::WorkloadCommand::Capacity(options),
@@ -99,7 +108,7 @@ async fn run(cli: Cli, out: &mut impl Write) -> io::Result<ExitCode> {
             };
             let execute = options.execute;
             return match capacity::run(options).await {
-                Ok(report) => finish_json_report(&report, file, out, execute),
+                Ok(report) => finish_json_report(report, file, out, execute, &stamp),
                 Err(error) => {
                     eprintln!("Capacity workload failed: {error}");
                     Ok(ExitCode::FAILURE)
@@ -110,7 +119,9 @@ async fn run(cli: Cli, out: &mut impl Write) -> io::Result<ExitCode> {
             catalogue::print();
             return Ok(ExitCode::SUCCESS);
         }
-        Some(Command::Profile(options)) => return Ok(run_profile(options, destination, out).await),
+        Some(Command::Profile(options)) => {
+            return Ok(run_profile(options, destination, out, &stamp).await);
+        }
         Some(Command::Target {
             target,
             base_url,
@@ -137,7 +148,7 @@ async fn run(cli: Cli, out: &mut impl Write) -> io::Result<ExitCode> {
         Some(Command::Wizard) | None => match wizard::run(out) {
             Ok(Some(wizard::Request::Http(method, options, json))) => (method, options, json),
             Ok(Some(wizard::Request::Profile(options))) => {
-                return Ok(run_profile(options, destination, out).await);
+                return Ok(run_profile(options, destination, out, &stamp).await);
             }
             Ok(None) => return Ok(ExitCode::SUCCESS),
             Err(error) => {
@@ -160,15 +171,22 @@ async fn run(cli: Cli, out: &mut impl Write) -> io::Result<ExitCode> {
         Err(code) => return Ok(code),
     };
     if options.run.rate.is_some() {
-        return finish_rate(rate::run(method, options, json, headers).await, file, out);
+        let result = rate::run(method, options, json, headers, &stamp.id).await;
+        return finish_rate(result, file, out, &stamp);
     }
-    finish_request(bench::run(method, options, json, headers).await, file, out)
+    finish_request(
+        bench::run(method, options, json, headers).await,
+        file,
+        out,
+        &stamp,
+    )
 }
 
 fn finish_rate(
     result: Result<serde_json::Value, String>,
     file: Option<output::ReportFile>,
     out: &mut impl Write,
+    stamp: &output::RunStamp,
 ) -> io::Result<ExitCode> {
     let report = match result {
         Ok(report) => report,
@@ -182,8 +200,10 @@ fn finish_rate(
     rate::print(&report, out)?;
     if let Err(error) = published {
         eprintln!("Cannot publish rate report: {error}");
+        stamp.print_summary(out, "FAIL (report not saved)");
         return Ok(ExitCode::FAILURE);
     }
+    stamp.print_summary(out, &output::result_label(&report));
     Ok(ExitCode::from(rate::exit_status(&report)))
 }
 
@@ -191,6 +211,7 @@ fn finish_request(
     result: Result<bench::Report, bench::BenchError>,
     file: Option<output::ReportFile>,
     out: &mut impl Write,
+    stamp: &output::RunStamp,
 ) -> io::Result<ExitCode> {
     let report = match result {
         Ok(report) => {
@@ -212,6 +233,8 @@ fn finish_request(
             }],
         },
         file,
+        out,
+        stamp,
     ))
 }
 
@@ -273,6 +296,7 @@ async fn run_suite(
     options: cli::SuiteOptions,
     destination: Option<&Path>,
     out: &mut impl Write,
+    stamp: &output::RunStamp,
 ) -> io::Result<ExitCode> {
     let file = match prepare_report(destination) {
         Ok(file) => file,
@@ -292,7 +316,7 @@ async fn run_suite(
     })
     .await;
     match result {
-        Ok(report) => finish_json_report(&report, file, out, options.execute),
+        Ok(report) => finish_json_report(report, file, out, options.execute, stamp),
         Err(error) => {
             eprintln!("Suite preflight failed: {error}");
             Ok(ExitCode::FAILURE)
@@ -314,6 +338,7 @@ async fn run_workload(
     options: cli::WorkloadOptions,
     destination: Option<&Path>,
     out: &mut impl Write,
+    stamp: &output::RunStamp,
 ) -> io::Result<ExitCode> {
     let file = match prepare_report(destination) {
         Ok(file) => file,
@@ -326,10 +351,11 @@ async fn run_workload(
         operations: options.operations,
         report_checks: options.report_checks,
         allow_writes: options.allow_writes,
+        run_id: stamp.id.clone(),
     })
     .await
     {
-        Ok(report) => finish_json_report(&report, file, out, options.execute),
+        Ok(report) => finish_json_report(report, file, out, options.execute, stamp),
         Err(error) => {
             eprintln!("Workload preflight failed: {error}");
             Ok(ExitCode::FAILURE)
@@ -338,26 +364,33 @@ async fn run_workload(
 }
 
 fn finish_json_report(
-    report: &serde_json::Value,
+    mut report: serde_json::Value,
     file: Option<output::ReportFile>,
     out: &mut impl Write,
     execute: bool,
+    stamp: &output::RunStamp,
 ) -> io::Result<ExitCode> {
-    let published = file.map(|file| file.finish_value(report)).transpose();
+    // Every report names its run, as the summary line does.
+    if report.get("run_id").is_none() {
+        report["run_id"] = serde_json::json!(stamp.id);
+    }
+    let published = file.map(|file| file.finish_value(&report)).transpose();
     // Keep the terminal copy available even when publishing the file fails.
     writeln!(
         out,
         "{}",
-        serde_json::to_string_pretty(report).expect("report is JSON")
+        serde_json::to_string_pretty(&report).expect("report is JSON")
     )?;
     if let Err(error) = published {
         eprintln!(
             "Cannot publish {} report: {error}",
             report["kind"].as_str().expect("report kind")
         );
+        stamp.print_summary(out, "FAIL (report not saved)");
         return Ok(ExitCode::FAILURE);
     }
-    Ok(report_exit_code(report, execute))
+    stamp.print_summary(out, &output::result_label(&report));
+    Ok(report_exit_code(&report, execute))
 }
 
 /// Exit code for an executed report whose generator lost offers to its own
@@ -374,16 +407,24 @@ fn report_exit_code(report: &serde_json::Value, execute: bool) -> ExitCode {
     }
 }
 
-fn finish(document: output::Document, file: Option<output::ReportFile>) -> ExitCode {
+fn finish(
+    document: output::Document,
+    file: Option<output::ReportFile>,
+    out: &mut impl Write,
+    stamp: &output::RunStamp,
+) -> ExitCode {
     if let Some(file) = file
-        && let Err(error) = file.finish(&document)
+        && let Err(error) = file.finish(&document, &stamp.id)
     {
         eprintln!("Cannot save JSON report: {error}");
+        stamp.print_summary(out, "FAIL (report not saved)");
         return ExitCode::FAILURE;
     }
     if document.passed() {
+        stamp.print_summary(out, "PASS");
         ExitCode::SUCCESS
     } else {
+        stamp.print_summary(out, "FAIL");
         ExitCode::FAILURE
     }
 }
@@ -392,13 +433,14 @@ async fn run_profile(
     options: profile::ProfileOptions,
     destination: Option<&Path>,
     out: &mut impl Write,
+    stamp: &output::RunStamp,
 ) -> ExitCode {
     let file = match prepare_report(destination) {
         Ok(file) => file,
         Err(code) => return code,
     };
     match profile::run(options, out).await {
-        Ok(Some(document)) => finish(document, file),
+        Ok(Some(document)) => finish(document, file, out, stamp),
         Ok(None) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("Profile error: {error}");
@@ -437,13 +479,29 @@ mod tests {
 
     #[test]
     fn printed_inconclusive_reports_exit_3() {
-        let report = json!({"kind": "workload", "passed": false, "verdict": "inconclusive"});
+        let report = json!({"kind": "workload", "passed": false, "verdict": "inconclusive", "run_id": "run-1-2"});
         let mut out = Vec::new();
+        let stamp = output::RunStamp::start();
         assert_eq!(
-            finish_json_report(&report, None, &mut out, true).unwrap(),
+            finish_json_report(report.clone(), None, &mut out, true, &stamp).unwrap(),
             ExitCode::from(EXIT_INCONCLUSIVE)
         );
         let printed: serde_json::Value = serde_json::from_slice(&out).unwrap();
         assert_eq!(printed, report);
+        // A report without a run ID gets the command's.
+        let mut out = Vec::new();
+        assert_eq!(
+            finish_json_report(
+                json!({"kind": "suite", "passed": true}),
+                None,
+                &mut out,
+                true,
+                &stamp,
+            )
+            .unwrap(),
+            ExitCode::SUCCESS
+        );
+        let printed: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(printed["run_id"], stamp.id);
     }
 }

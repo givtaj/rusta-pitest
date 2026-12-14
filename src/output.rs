@@ -1,6 +1,6 @@
 use std::{
     fs::{self, File, OpenOptions},
-    io::{self, Write},
+    io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -192,8 +192,10 @@ impl ReportFile {
         ))
     }
 
-    pub fn finish(mut self, document: &Document) -> io::Result<()> {
-        self.write_value(&document.to_json())?;
+    pub fn finish(mut self, document: &Document, run_id: &str) -> io::Result<()> {
+        let mut value = document.to_json();
+        value["run_id"] = json!(run_id);
+        self.write_value(&value)?;
         eprintln!("JSON report: {}", self.destination.display());
         Ok(())
     }
@@ -222,5 +224,244 @@ impl Drop for ReportFile {
     fn drop(&mut self) {
         drop(self.file.take());
         let _ = fs::remove_file(&self.temporary);
+    }
+}
+
+/// How long the summary waits for a log reader to drain stdout.
+const LOG_SETTLE: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// One command's run: its ID and start time. Reports carry the ID, the final
+/// summary line names both, and `--output` can put either in its filename.
+pub struct RunStamp {
+    pub id: String,
+    started_ms: u64,
+}
+
+impl RunStamp {
+    pub fn start() -> Self {
+        let started_ms = now_ms();
+        Self {
+            id: format!("run-{started_ms}-{}", std::process::id()),
+            started_ms,
+        }
+    }
+
+    /// The last line of a run, so that a restarted container's earlier
+    /// result cannot pass for a new one: `Result: PASS | run ID | started … | ended …`.
+    pub fn summary(&self, result: &str) -> String {
+        format!(
+            "Result: {result} | run {} | started {} | ended {}",
+            self.id,
+            readable_utc(self.started_ms),
+            readable_utc(now_ms())
+        )
+    }
+
+    /// Print the summary on stderr after everything already written to stdout.
+    ///
+    /// Docker and most CI runners read stdout and stderr through separate
+    /// pipes and timestamp each line as they read it, so a line written to
+    /// stderr right after a long report on stdout can be logged before the
+    /// report's last lines. When stdout is not a terminal, a short pause lets
+    /// the reader finish the report first, so the summary is the last line.
+    pub fn print_summary(&self, out: &mut impl Write, result: &str) {
+        let _ = out.flush();
+        if !io::stdout().is_terminal() {
+            std::thread::sleep(LOG_SETTLE);
+        }
+        eprintln!("{}", self.summary(result));
+    }
+
+    /// Replace `{run_id}` and `{time}` in an `--output` path. `{time}` is the
+    /// UTC start time in a filename-safe form, such as `20261214T165911Z`.
+    pub fn expand(&self, path: &Path) -> Result<PathBuf, String> {
+        let Some(text) = path.to_str() else {
+            return Ok(path.to_owned());
+        };
+        let mut expanded = String::with_capacity(text.len());
+        let mut rest = text;
+        while let Some(open) = rest.find('{') {
+            expanded.push_str(&rest[..open]);
+            let after = &rest[open + 1..];
+            let name_len = after
+                .bytes()
+                .take_while(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+                .count();
+            if name_len > 0 && after.as_bytes().get(name_len) == Some(&b'}') {
+                match &after[..name_len] {
+                    "run_id" => expanded.push_str(&self.id),
+                    "time" => expanded.push_str(&compact_utc(self.started_ms)),
+                    other => {
+                        return Err(format!(
+                            "--output has an unknown placeholder {{{other}}}; use {{run_id}} or {{time}}"
+                        ));
+                    }
+                }
+                rest = &after[name_len + 1..];
+            } else {
+                expanded.push('{');
+                rest = after;
+            }
+        }
+        expanded.push_str(rest);
+        Ok(PathBuf::from(expanded))
+    }
+}
+
+/// `PASS`, `FAIL`, `INCONCLUSIVE` or `PREVIEW` from a JSON report's verdict,
+/// falling back to `passed` for reports without one.
+pub fn result_label(report: &Value) -> String {
+    let label = match report["verdict"].as_str() {
+        Some(verdict) => verdict.to_ascii_uppercase(),
+        None => match report["passed"].as_bool() {
+            Some(true) => "PASS".into(),
+            Some(false) => "FAIL".into(),
+            None => "PREVIEW".into(),
+        },
+    };
+    if report["interrupted"] == true {
+        format!("{label} (interrupted)")
+    } else {
+        label
+    }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+        })
+}
+
+/// Calendar date and time of a Unix timestamp in UTC.
+fn civil_utc(ms: u64) -> (i64, u32, u32, u64, u64, u64) {
+    let secs = ms / 1000;
+    let days = (secs / 86_400) as i64;
+    let of_day = secs % 86_400;
+    // Days to civil date (Howard Hinnant's algorithm), valid for any Unix day.
+    let shifted = days + 719_468;
+    let era = shifted.div_euclid(146_097);
+    let day_of_era = shifted.rem_euclid(146_097);
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_index = (5 * day_of_year + 2) / 153;
+    let day = (day_of_year - (153 * month_index + 2) / 5 + 1) as u32;
+    let month = if month_index < 10 {
+        month_index + 3
+    } else {
+        month_index - 9
+    } as u32;
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    (
+        year,
+        month,
+        day,
+        of_day / 3600,
+        of_day / 60 % 60,
+        of_day % 60,
+    )
+}
+
+/// `2026-12-14 16:59:11 UTC`.
+pub fn readable_utc(ms: u64) -> String {
+    let (year, month, day, hour, minute, second) = civil_utc(ms);
+    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02} UTC")
+}
+
+/// `20261214T165911Z`, for filenames.
+fn compact_utc(ms: u64) -> String {
+    let (year, month, day, hour, minute, second) = civil_utc(ms);
+    format!("{year:04}{month:02}{day:02}T{hour:02}{minute:02}{second:02}Z")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stamp() -> RunStamp {
+        // 2026-12-14 16:59:11.250 UTC.
+        RunStamp {
+            id: "run-1797267551250-7".into(),
+            started_ms: 1_797_267_551_250,
+        }
+    }
+
+    #[test]
+    fn utc_times_are_calendar_dates() {
+        assert_eq!(readable_utc(0), "1970-01-01 00:00:00 UTC");
+        assert_eq!(readable_utc(1_797_267_551_250), "2026-12-14 16:59:11 UTC");
+        // Leap day and the end of a leap year.
+        assert_eq!(readable_utc(1_709_208_000_000), "2024-02-29 12:00:00 UTC");
+        assert_eq!(readable_utc(1_735_689_599_999), "2024-12-31 23:59:59 UTC");
+        assert_eq!(readable_utc(951_782_400_000), "2000-02-29 00:00:00 UTC");
+        assert_eq!(compact_utc(1_797_267_551_250), "20261214T165911Z");
+    }
+
+    #[test]
+    fn output_paths_take_the_run_id_and_start_time() {
+        let stamp = stamp();
+        let expand = |path: &str| stamp.expand(Path::new(path));
+        assert_eq!(
+            expand("reports/check-{time}.json").unwrap(),
+            PathBuf::from("reports/check-20261214T165911Z.json")
+        );
+        assert_eq!(
+            expand("{run_id}.json").unwrap(),
+            PathBuf::from("run-1797267551250-7.json")
+        );
+        assert_eq!(
+            expand("a-{time}-{run_id}.json").unwrap(),
+            PathBuf::from("a-20261214T165911Z-run-1797267551250-7.json")
+        );
+        // Braces that are not a placeholder stay as written.
+        for literal in [
+            "plain.json",
+            "{}.json",
+            "{ x }.json",
+            "a{.json",
+            "{run-id}.json",
+        ] {
+            assert_eq!(expand(literal).unwrap(), PathBuf::from(literal));
+        }
+        assert_eq!(
+            expand("{date}.json").unwrap_err(),
+            "--output has an unknown placeholder {date}; use {run_id} or {time}"
+        );
+    }
+
+    #[test]
+    fn the_summary_names_result_run_and_times() {
+        let line = stamp().summary("PASS");
+        assert!(
+            line.starts_with(
+                "Result: PASS | run run-1797267551250-7 | started 2026-12-14 16:59:11 UTC | ended "
+            ),
+            "{line}"
+        );
+        assert!(line.ends_with(" UTC"), "{line}");
+        for (report, label) in [
+            (
+                serde_json::json!({"verdict": "pass", "passed": true}),
+                "PASS",
+            ),
+            (
+                serde_json::json!({"verdict": "inconclusive"}),
+                "INCONCLUSIVE",
+            ),
+            (
+                serde_json::json!({"verdict": "preview", "passed": null}),
+                "PREVIEW",
+            ),
+            (
+                serde_json::json!({"verdict": "fail", "interrupted": true}),
+                "FAIL (interrupted)",
+            ),
+            (serde_json::json!({"passed": false}), "FAIL"),
+            (serde_json::json!({"passed": null}), "PREVIEW"),
+        ] {
+            assert_eq!(result_label(&report), label);
+        }
     }
 }

@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use crate::{
     cli::{Options, RunOptions},
-    workload,
+    workload::{self, Rate},
     workload_http::{MAX_BODY_BYTES, RequestSpec},
 };
 
@@ -73,20 +73,22 @@ fn decodes_to_utf8(component: &str) -> bool {
 
 /// The engine's limits, stated in terms of the options a user typed.
 fn check_limits(
-    rate: u32,
+    rate: Rate,
     duration_secs: u32,
     timeout_ms: u32,
     body_bytes: usize,
 ) -> Result<(), String> {
-    if !(1..=MAX_RATE).contains(&rate) {
-        return Err(format!("--rate must be from 1 to {MAX_RATE}"));
+    if rate.is_zero() || rate.exceeds(MAX_RATE) {
+        return Err(format!(
+            "--rate must be above 0 and at most {MAX_RATE}, with at most 6 decimal places"
+        ));
     }
     if duration_secs > MAX_DURATION_SECS {
         return Err(format!(
             "--rate allows --duration-secs of at most {MAX_DURATION_SECS}"
         ));
     }
-    if u64::from(rate) * u64::from(duration_secs) > MAX_OFFERS {
+    if rate.offers(u64::from(duration_secs) * 1000) > MAX_OFFERS {
         return Err("--rate times --duration-secs may offer at most 1,000,000 requests".into());
     }
     if timeout_ms > MAX_TIMEOUT_MS {
@@ -149,6 +151,7 @@ pub async fn run(
     options: Options,
     json: Option<String>,
     headers: HeaderMap,
+    run_id: &str,
 ) -> Result<Value, String> {
     let Options { url, run, .. } = options;
     let rate = run.rate.ok_or("--rate is missing")?;
@@ -181,6 +184,7 @@ pub async fn run(
         duration_ms: u64::from(duration_secs) * 1000,
         slots: usize::from(in_flight),
         timeout_ms: u64::from(run.timeout_ms),
+        run_id: run_id.to_owned(),
     })
     .await
     .map_err(explain)?;
@@ -491,26 +495,34 @@ mod tests {
 
     #[test]
     fn engine_limits_are_named_by_option() {
-        assert_eq!(check_limits(10, 10, 5000, 10), Ok(()));
-        assert_eq!(check_limits(MAX_RATE, 500, 300_000, MAX_BODY_BYTES), Ok(()));
+        let rate = Rate::per_sec;
+        assert_eq!(check_limits(rate(10), 10, 5000, 10), Ok(()));
+        assert_eq!(
+            check_limits(rate(MAX_RATE), 500, 300_000, MAX_BODY_BYTES),
+            Ok(())
+        );
+        let half = Rate::parse("0.5").unwrap();
+        assert_eq!(check_limits(half, 3_600, 5000, 0), Ok(()));
         let error = |rate, duration, timeout, body| {
             check_limits(rate, duration, timeout, body).unwrap_err()
         };
-        assert_eq!(error(2_001, 1, 5000, 0), "--rate must be from 1 to 2000");
+        let range = "--rate must be above 0 and at most 2000, with at most 6 decimal places";
+        assert_eq!(error(rate(2_001), 1, 5000, 0), range);
+        assert_eq!(error(rate(0), 1, 5000, 0), range);
         assert_eq!(
-            error(1, 3_601, 5000, 0),
+            error(rate(1), 3_601, 5000, 0),
             "--rate allows --duration-secs of at most 3600"
         );
         assert_eq!(
-            error(2_000, 501, 5000, 0),
+            error(rate(2_000), 501, 5000, 0),
             "--rate times --duration-secs may offer at most 1,000,000 requests"
         );
         assert_eq!(
-            error(1, 1, 300_001, 0),
+            error(rate(1), 1, 300_001, 0),
             "--rate allows --timeout-ms of at most 300000"
         );
         assert_eq!(
-            error(1, 1, 5000, MAX_BODY_BYTES + 1),
+            error(rate(1), 1, 5000, MAX_BODY_BYTES + 1),
             "--rate allows a --json body of at most 65536 bytes"
         );
     }

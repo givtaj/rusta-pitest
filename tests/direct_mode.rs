@@ -474,6 +474,56 @@ fn rate_runs_fixed_arrivals_through_the_open_loop_engine() {
 }
 
 #[test]
+fn rate_accepts_fractions_of_one_request_per_second() {
+    let server = Server::start(|_, stream| respond(stream, "200 OK"));
+    let dir = TempDir::new();
+    let output = run(
+        &[
+            "--output",
+            &dir.report_path(),
+            "get",
+            &format!("{}/slow-rate", server.url),
+            "--rate",
+            "2.5",
+            "--duration-secs",
+            "2",
+        ],
+        &dir,
+    );
+    let requests = server.finish();
+    let text = stdout(&output);
+    let report = dir.report();
+    // 2.5 per second for 2 seconds is five offers, 400 ms apart.
+    let (_, unsent) = rate_counts(&report, 5, &requests);
+    assert!(
+        has_line(
+            &text,
+            "Requested rate: 2.5 /s for 2 s, at most 128 in flight"
+        ),
+        "{text}"
+    );
+    assert_eq!(report["direct"]["rate_per_sec"], 2.5);
+    assert_eq!(report["phases"][0]["rates"]["direct"], 2.5);
+    let scheduled: Vec<f64> = report["evidence"]["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|record| record["scheduled_ms"].as_f64().unwrap())
+        .collect();
+    assert_eq!(scheduled, [0.0, 400.0, 800.0, 1200.0, 1600.0], "{report}");
+    assert_passes_unless_unsent(&output, &report, unsent);
+    // The last line names the result and the run the saved report carries.
+    let errors = stderr(&output);
+    let last = errors.lines().last().unwrap();
+    let result = report["verdict"].as_str().unwrap().to_ascii_uppercase();
+    let prefix = format!(
+        "Result: {result} | run {} | started ",
+        report["run_id"].as_str().unwrap()
+    );
+    assert!(last.starts_with(&prefix), "{last}");
+}
+
+#[test]
 fn rate_post_sends_the_json_body_and_reports_failures() {
     let bodies = Arc::new(Mutex::new(Vec::new()));
     let server_bodies = Arc::clone(&bodies);
@@ -673,6 +723,87 @@ fn rate_sends_headers_and_cookies_without_saving_their_values() {
     }
 }
 
+#[test]
+fn header_and_cookie_values_can_come_from_files() {
+    let server = Server::start(|_, stream| respond(stream, "200 OK"));
+    let url = server.url.clone();
+    let dir = TempDir::new();
+    // Docker secrets end with a line break when written with echo or an editor.
+    let header_file = dir.0.join("authorization");
+    let cookie_file = dir.0.join("session");
+    let named_file = dir.0.join("tenant");
+    fs::write(&header_file, "Bearer file-header-private\n").unwrap();
+    fs::write(&cookie_file, "file-cookie-private\r\n").unwrap();
+    fs::write(&named_file, "file-tenant-private\n").unwrap();
+    let output = wait(
+        cli(
+            &[
+                "--output",
+                &dir.report_path(),
+                "get",
+                &format!("{}/private", server.url),
+                "--header-file",
+                &format!("Authorization={}", header_file.display()),
+                "--cookie-file",
+                &format!("session={}", cookie_file.display()),
+                "--header-env",
+                "X-Tenant=RUSTA_TENANT",
+            ],
+            &dir,
+        )
+        .env_remove("RUSTA_TENANT")
+        .env("RUSTA_TENANT_FILE", &named_file)
+        .spawn()
+        .unwrap(),
+    );
+    let requests = server.finish();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(requests.len(), 1);
+    let values = |wanted: &str| -> Vec<&str> {
+        requests[0]
+            .headers
+            .iter()
+            .filter(|(name, _)| name == wanted)
+            .map(|(_, value)| value.as_str())
+            .collect()
+    };
+    assert_eq!(values("authorization"), ["Bearer file-header-private"]);
+    assert_eq!(values("cookie"), ["session=file-cookie-private"]);
+    assert_eq!(values("x-tenant"), ["file-tenant-private"]);
+    let report = dir.report();
+    assert_eq!(
+        report["runs"][0]["report"]["request"]["header_names"],
+        serde_json::json!(["authorization", "cookie", "x-tenant"])
+    );
+    for printed in [stdout(&output), stderr(&output), dir.report_text()] {
+        for private in [
+            "file-header-private",
+            "file-cookie-private",
+            "file-tenant-private",
+        ] {
+            assert!(!printed.contains(private), "{printed}");
+        }
+    }
+
+    // A file that cannot be read stops the run before any request.
+    let output = run(
+        &[
+            "get",
+            &format!("{url}/never"),
+            "--header-file",
+            "Authorization=/nonexistent/file-path-private",
+        ],
+        &dir,
+    );
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let error = stderr(&output);
+    assert!(
+        error.contains("--header-file authorization: the file cannot be read"),
+        "{error}"
+    );
+    assert!(!error.contains("file-path-private"), "{error}");
+}
+
 /// `--rate` holds its plan and JSON body in memory: nothing appears in the
 /// CLI's temporary directory while a POST run is in flight. SIGTERM ends the
 /// run at once and publishes no report. (SIGHUP is not tested: a runner
@@ -752,12 +883,22 @@ fn invalid_rate_options_fail_before_connecting() {
         (
             vec!["get", &url, "--rate", "0", "--duration-secs", "1"],
             2,
-            "is not in 1..=2000",
+            "expected requests per second above 0 and up to 2000",
         ),
         (
             vec!["get", &url, "--rate", "2001", "--duration-secs", "1"],
             2,
-            "is not in 1..=2000",
+            "expected requests per second above 0 and up to 2000",
+        ),
+        (
+            vec!["get", &url, "--rate", "0.1234567", "--duration-secs", "1"],
+            2,
+            "with at most 6 decimal places",
+        ),
+        (
+            vec!["get", &url, "--rate=-1", "--duration-secs", "1"],
+            2,
+            "expected requests per second above 0 and up to 2000",
         ),
         (
             vec!["get", &url, "--rate", "10", "-n", "5"],

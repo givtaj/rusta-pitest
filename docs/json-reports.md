@@ -33,6 +33,7 @@ the existing benchmark exit codes remain unchanged. Failure to save exits `1`.
 | Field | Meaning |
 | --- | --- |
 | `schema_version` | Integer `1`; consumers should check this before parsing |
+| `run_id` | This run's ID, as in the final `Result:` line on stderr and the `{run_id}` filename placeholder |
 | `runner` | Build identity described below |
 | `kind` | `request` or `profile` |
 | `profile` | `null` for direct/target requests; SleepAPI name, scenario (or `null`), resolved `delay_ms` and `status_code` otherwise |
@@ -52,8 +53,9 @@ are ordinary measured outcomes with a non-null report.
 - `request`: HTTP `method`, sanitized `url`, `query_redacted`, `body_bytes`,
   and `header_names`. User information, all query parameters, and fragments are
   omitted from saved URLs. Bodies are not stored. `header_names` lists, sorted
-  and lowercase, the headers added with `-H`, `--header-env`, `--cookie` or
-  `--cookie-env` (cookies appear as `cookie`); their values are never stored. Keep any inputs needed to reproduce the request
+  and lowercase, the headers added with `-H`, `--header-env`, `--header-file`,
+  `--cookie`, `--cookie-env` or `--cookie-file` (cookies appear as `cookie`);
+  their values are never stored. Keep any inputs needed to reproduce the request
   separately; this artifact is not a replay file. URL paths remain visible.
 - `workload`: `mode` (`requests` or `duration`), configured `requests` or
   `duration_secs` (the other is `null`), `requested_concurrency`,
@@ -106,6 +108,11 @@ This metadata describes the runner, not the server being measured.
 ## File behavior
 
 The destination must be a new filename in an existing writable directory.
+`{run_id}` and `{time}` in the path are replaced before the file is prepared:
+`{time}` with the run's start in UTC as `20261214T165911Z`, and `{run_id}` with
+the run ID the report carries. Any other `{name}` is refused with exit `2`, and
+braces that do not enclose a name stay as written. With a placeholder, one
+fixed command, such as a Compose service's, saves every run to its own file.
 Preparation fails before sending requests for an existing destination or an
 unavailable parent. The completed report is published atomically without
 replacing a file that appeared during the run. This uses a temporary file and
