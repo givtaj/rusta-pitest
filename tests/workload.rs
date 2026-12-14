@@ -688,6 +688,10 @@ fn failed_sequence_stops_and_body_timeout_is_not_a_complete_http_response() {
     assert_eq!(r["counts"]["failed"], 1);
     assert_eq!(r["counts"]["unsent"], 1);
     assert_eq!(server.seen().len(), 1);
+    // A sequence that failed at a step is still timed as a whole.
+    assert_eq!(r["sequence_latency"]["samples"], 1);
+    assert_eq!(r["sequence_series"][0]["group"], "load");
+    assert_eq!(r["sequence_series"][0]["latency"], r["sequence_latency"]);
     p = plan();
     p["requests"]["read"]["path"] = json!("/slow");
     p["timeout_ms"] = json!(30);

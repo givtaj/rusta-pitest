@@ -355,6 +355,10 @@ struct Active {
     step: usize,
     sequence: Option<String>,
     request_id: String,
+    /// When the first step started and the latest step ended, which together
+    /// time a whole sequence.
+    first_started: Option<Instant>,
+    last_finished: Option<Instant>,
 }
 
 enum TaskResult {
@@ -383,8 +387,10 @@ impl TaskResult {
                 started,
                 finished,
             } => {
-                let request = active.remove(&id).expect("tracked request");
+                let mut request = active.remove(&id).expect("tracked request");
                 recorder.finish(&request, &outcome, started, finished);
+                request.first_started.get_or_insert(started);
+                request.last_finished = Some(finished);
                 (request, Some(outcome))
             }
             Self::StartLagExpired { id } => {
@@ -428,10 +434,27 @@ impl Drop for Running {
     }
 }
 
+/// Whole-sequence durations for one group and phase.
+struct SequenceTimes {
+    latency: Histogram<u64>,
+    max_us: u64,
+}
+
+impl SequenceTimes {
+    fn new() -> Self {
+        Self {
+            latency: Histogram::new(3).expect("valid precision"),
+            max_us: 0,
+        }
+    }
+}
+
 struct Recorder {
     origin: Instant,
     checks: ReportChecks,
     metrics: BTreeMap<SeriesKey, Metrics>,
+    /// Completed sequences by (group, phase), from first step start to last step end.
+    sequences: BTreeMap<(String, String), SequenceTimes>,
     capture: Capture,
     next_request: u64,
     in_flight: Arc<Gauge>,
@@ -443,10 +466,26 @@ impl Recorder {
             origin,
             checks,
             metrics: BTreeMap::new(),
+            sequences: BTreeMap::new(),
             capture: Capture::new(evidence),
             next_request: 0,
             in_flight: Arc::default(),
         }
+    }
+
+    /// Time a sequence that reached a terminal outcome: passed through its
+    /// last step, or failed at one. Failures count, as in per-request latency.
+    fn sequence_completed(&mut self, active: &Active) {
+        let (Some(started), Some(finished)) = (active.first_started, active.last_finished) else {
+            return;
+        };
+        let duration = micros(finished.saturating_duration_since(started));
+        let times = self
+            .sequences
+            .entry((active.group.clone(), active.phase.clone()))
+            .or_insert_with(SequenceTimes::new);
+        times.latency.record(duration).expect("bounded duration");
+        times.max_us = times.max_us.max(duration);
     }
 
     fn series(&mut self, request: &str, group: &str, phase: &str) -> &mut Metrics {
@@ -1198,6 +1237,8 @@ fn arrival(plan: &Plan, cursor: &Cursor, origin: Instant) -> Active {
         sequence: (!group.sequence.is_empty())
             .then(|| format!("{}.{}.{}", cursor.phase, cursor.group, cursor.next)),
         request_id: String::new(),
+        first_started: None,
+        last_finished: None,
     }
 }
 
@@ -1240,12 +1281,14 @@ async fn finish_drain(
                     if !outcome.passed {
                         sequence_counts.completed += 1;
                         sequence_counts.failed += 1;
+                        recorder.sequence_completed(&request);
                     } else if remaining {
                         sequence_counts.cancelled += 1;
                         incomplete = true;
                     } else {
                         sequence_counts.completed += 1;
                         sequence_counts.passed += 1;
+                        recorder.sequence_completed(&request);
                     }
                 }
             }
@@ -1651,6 +1694,28 @@ async fn run_plan(plan: Plan, options: Options, executor: Executor) -> Result<Va
     };
     let verdict = run_verdict(passed, generator_late, target_passed);
     let series:Vec<_>=recorder.metrics.iter().map(|((request,group,phase),metrics)|json!({"request":request,"group":group,"phase":phase,"metrics":metrics.json()})).collect();
+    // Whole sequences, beside the per-step series: overall and per group and phase.
+    let mut all_sequences = SequenceTimes::new();
+    let sequence_series: Vec<_> = cursors(&plan)
+        .iter()
+        .filter(|cursor| !plan.groups[&cursor.group].sequence.is_empty())
+        .map(|cursor| {
+            let key = (cursor.group.clone(), cursor.phase.clone());
+            let latency = recorder.sequences.get(&key).map_or_else(
+                || hist_json(&SequenceTimes::new().latency, 0),
+                |times| {
+                    all_sequences
+                        .latency
+                        .add(&times.latency)
+                        .expect("matching histograms");
+                    all_sequences.max_us = all_sequences.max_us.max(times.max_us);
+                    hist_json(&times.latency, times.max_us)
+                },
+            );
+            json!({"group": cursor.group, "phase": cursor.phase, "latency": latency})
+        })
+        .collect();
+    let sequence_latency = hist_json(&all_sequences.latency, all_sequences.max_us);
     let arrival_window_secs = plan
         .phases
         .iter()
@@ -1667,6 +1732,7 @@ async fn run_plan(plan: Plan, options: Options, executor: Executor) -> Result<Va
             "error_rate_denominator":"completed","unsent_rate_denominator":"offered","completed_definition":"terminal_attempts_excluding_cancelled",
             "http_response_count_definition":"fully_consumed_response_bodies","max_in_flight":plan.max_in_flight,"timeout_ms":plan.timeout_ms,"drain_timeout_ms":plan.drain_timeout_ms},
         "counts":aggregate.counts.json(),"metrics":aggregate.json(),"series":series,"sequence_counts":sequence_counts.json(),
+        "sequence_latency":sequence_latency,"sequence_series":sequence_series,
         "rates":{"arrival_window_secs":arrival_window_secs,"offered_per_sec":aggregate.counts.offered as f64/arrival_window_secs,"started_per_sec":aggregate.counts.started as f64/arrival_window_secs,
             "offered_and_started_denominator":"planned_arrival_window","completed_denominator":"elapsed_including_drain",
             "completed_per_sec":aggregate.counts.completed as f64/elapsed.max(f64::EPSILON)},
@@ -1806,6 +1872,7 @@ async fn drive(
                         } else {
                             sequence_counts.completed += 1;
                             if outcome.passed { sequence_counts.passed += 1; } else { sequence_counts.failed += 1; }
+                            recorder.sequence_completed(&request);
                         }
                     }
                 }
@@ -3146,6 +3213,62 @@ mod tests {
         assert_eq!(report["counts"]["unsent"], 0);
         assert_eq!(report["sequence_counts"]["completed"], 1);
         assert!(report["elapsed_secs"].as_f64().unwrap() >= 0.300);
+        // Each step takes 150 ms, so the whole sequence takes about 300 ms.
+        let whole = &report["sequence_latency"];
+        assert_eq!(whole["samples"], 1);
+        let max = whole["max_ms"].as_f64().unwrap();
+        assert!((300.0..305.0).contains(&max), "{whole}");
+        let step = &report["series"][0]["metrics"]["latency"];
+        assert_eq!(step["samples"], 2);
+        assert!(step["max_ms"].as_f64().unwrap() < 155.0, "{step}");
+        let series = report["sequence_series"].as_array().unwrap();
+        assert_eq!(series.len(), 1);
+        assert_eq!(series[0]["group"], "sequence");
+        assert_eq!(series[0]["phase"], report["phases"][0]["name"]);
+        assert_eq!(&series[0]["latency"], whole);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn whole_sequence_times_cover_completed_sequences_by_group_and_phase() {
+        let mut value = minimal_value();
+        value["actors"] = json!({"a":{},"b":{}});
+        value["max_in_flight"] = json!(2);
+        value["groups"] = json!({
+            "sequence":{"actors":["a"],"max_in_flight":1,
+                "sequence":[{"request":"read"},{"request":"read"},{"request":"read"}]},
+            "plain":{"actors":["b"],"max_in_flight":1,"requests":["read"]}
+        });
+        value["phases"] = json!([
+            {"name":"first","duration_ms":1000,"rates":{"sequence":2,"plain":1}},
+            {"name":"idle","duration_ms":100,"rates":{"plain":1}},
+            {"name":"second","duration_ms":1000,"rates":{"sequence":1}}
+        ]);
+        let options = options(value);
+        let path = options.plan.clone();
+        let report = run_with_executor(options, fake_http).await.unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(report["passed"], true, "{report}");
+        assert_eq!(report["sequence_counts"]["completed"], 3);
+        let whole = &report["sequence_latency"];
+        assert_eq!(whole["samples"], 3);
+        // Three 150 ms steps: about 450 ms per sequence.
+        for key in ["p50_ms", "p95_ms", "max_ms"] {
+            let value = whole[key].as_f64().unwrap();
+            assert!((450.0..460.0).contains(&value), "{key}: {whole}");
+        }
+        // Only sequence groups appear, one row per phase they run in.
+        let series = report["sequence_series"].as_array().unwrap();
+        let rows: Vec<_> = series
+            .iter()
+            .map(|row| {
+                (
+                    row["group"].as_str().unwrap(),
+                    row["phase"].as_str().unwrap(),
+                    row["latency"]["samples"].as_u64().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(rows, [("sequence", "first", 2), ("sequence", "second", 1)]);
     }
 
     #[tokio::test(start_paused = true)]

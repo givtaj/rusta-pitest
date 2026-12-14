@@ -481,6 +481,15 @@ in_flight = 0 after a finished bounded drain
 
 The same lifecycle counters appear per `(request, group, phase)` series and in
 aggregate; `sequence_counts` counts sequence instances rather than children.
+
+Beside the per-step series, `sequence_latency` times whole sequences: from the
+first step's actual start to the end of the last step that ran, with the same
+`samples`, `p50_ms`, `p95_ms`, `p99_ms` and `max_ms` fields. It covers every
+completed sequence, including one that failed at a step, as per-request
+latency covers failed attempts; unsent and cancelled sequences are left out.
+`sequence_series` repeats it for each sequence group in each phase it runs in,
+as `{"group", "phase", "latency"}` rows. Plans without sequence groups report
+an empty `sequence_series` and a `sequence_latency` with zero samples.
 Latency samples include all completed attempts, including failures, and exclude
 unsent/cancelled attempts. `latency` is actual start to terminal outcome;
 `start_lag` is scheduled offer to actual start; `scheduled_to_terminal` includes
