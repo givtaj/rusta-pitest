@@ -2,7 +2,10 @@
 //! open-loop workload engine, so arrivals never wait for the server.
 use std::io::{self, Write};
 
-use reqwest::{Method, Url};
+use reqwest::{
+    Method, Url,
+    header::{CONTENT_TYPE, HeaderMap},
+};
 use serde_json::{Value, json};
 
 use crate::{
@@ -116,8 +119,14 @@ fn explain(code: String) -> String {
 }
 
 /// The direct request as the engine sends it: its path, its query rebuilt
-/// from name=value pairs, and any JSON body, all held in memory.
-fn request(method: &Method, url: &Url, run: &RunOptions, json: Option<&str>) -> RequestSpec {
+/// from name=value pairs, any JSON body and any headers, all held in memory.
+fn request(
+    method: &Method,
+    url: &Url,
+    run: &RunOptions,
+    json: Option<&str>,
+    headers: HeaderMap,
+) -> RequestSpec {
     let query = url
         .query_pairs()
         .map(|(name, value)| (name.into_owned(), value.into_owned()))
@@ -125,14 +134,23 @@ fn request(method: &Method, url: &Url, run: &RunOptions, json: Option<&str>) -> 
     let mut request = RequestSpec::literal(method.as_str(), url.path(), query);
     request.expect_status = run.expect_status;
     if let Some(body) = json {
-        request.content_type = Some("application/json".into());
+        // An explicit Content-Type header replaces the JSON default.
+        if !headers.contains_key(CONTENT_TYPE) {
+            request.content_type = Some("application/json".into());
+        }
         request.inline_body = Some(body.as_bytes().to_vec());
     }
+    request.inline_headers = headers;
     request
 }
 
-pub async fn run(method: Method, options: Options, json: Option<String>) -> Result<Value, String> {
-    let Options { url, run } = options;
+pub async fn run(
+    method: Method,
+    options: Options,
+    json: Option<String>,
+    headers: HeaderMap,
+) -> Result<Value, String> {
+    let Options { url, run, .. } = options;
     let rate = run.rate.ok_or("--rate is missing")?;
     let duration_secs = run.duration_secs.ok_or("--rate requires --duration-secs")?;
     let in_flight = run.concurrency.unwrap_or(MAX_IN_FLIGHT);
@@ -154,8 +172,9 @@ pub async fn run(method: Method, options: Options, json: Option<String>) -> Resu
     )?;
     let base_url = Url::parse(&format!("{}/", url.origin().ascii_serialization()))
         .map_err(|_| "--rate needs a URL with an HTTP origin")?;
+    let header_names = crate::headers::names(&headers);
     let mut report = workload::run_direct(workload::Direct {
-        request: request(&method, &url, &run, json.as_deref()),
+        request: request(&method, &url, &run, json.as_deref(), headers),
         base_url,
         allow_writes: method != Method::GET && method != Method::HEAD,
         rate,
@@ -165,12 +184,14 @@ pub async fn run(method: Method, options: Options, json: Option<String>) -> Resu
     })
     .await
     .map_err(explain)?;
-    // Reports omit credentials, query tokens, fragments, and request bodies.
+    // Reports omit credentials, query tokens, fragments, request bodies, and
+    // header values; only header names are kept.
     report["direct"] = json!({
         "method": method.as_str(),
         "url": crate::cli::redacted_url(&url).as_str(),
         "query_redacted": url.query().is_some(),
         "body_bytes": json.as_ref().map_or(0, String::len),
+        "header_names": header_names,
         "rate_per_sec": rate,
         "duration_secs": duration_secs,
         "max_in_flight": in_flight,
@@ -264,6 +285,15 @@ pub fn print(report: &Value, out: &mut impl Write) -> io::Result<()> {
             ""
         }
     )?;
+    let names: Vec<&str> = direct["header_names"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    if !names.is_empty() {
+        writeln!(out, "Headers sent: {} (values hidden)", names.join(", "))?;
+    }
     writeln!(
         out,
         "Requested rate: {} /s for {} s, at most {} in flight",

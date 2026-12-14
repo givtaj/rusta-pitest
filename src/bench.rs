@@ -10,7 +10,7 @@ use std::{
 };
 
 use hdrhistogram::Histogram;
-use reqwest::{Client, Method, Request, StatusCode, redirect, retry};
+use reqwest::{Client, Method, Request, StatusCode, header::HeaderMap, redirect, retry};
 use tokio::task::JoinSet;
 
 use crate::{
@@ -26,6 +26,7 @@ pub struct Report {
     concurrency: u32,
     duration: Option<Duration>,
     request: serde_json::Value,
+    header_names: Vec<String>,
     workload: serde_json::Value,
     started_at_unix_ms: u64,
     finished_at_unix_ms: u64,
@@ -165,21 +166,27 @@ impl Stats {
     }
 }
 
+/// `headers` come from [`crate::headers::HeaderOptions::resolve`]; reports
+/// and terminal output name them but never show their values.
 pub async fn run(
     method: Method,
     options: Options,
     json: Option<String>,
+    headers: HeaderMap,
 ) -> Result<Report, BenchError> {
-    run_with_contract(method, options, json, None).await
+    run_with_contract(method, options, json, headers, None).await
 }
 
 pub async fn run_with_contract(
     method: Method,
     options: Options,
     json: Option<String>,
+    headers: HeaderMap,
     contract: Option<SimulationContract>,
 ) -> Result<Report, BenchError> {
-    let Options { url, run: options } = options;
+    let Options {
+        url, run: options, ..
+    } = options;
     let duration = options
         .duration_secs
         .map(|seconds| Duration::from_secs(u64::from(seconds)));
@@ -189,12 +196,15 @@ pub async fn run_with_contract(
     } else {
         u32::from(requested_concurrency).min(options.requests)
     };
-    // Reports omit credentials, query tokens, fragments, and request bodies.
+    // Reports omit credentials, query tokens, fragments, request bodies, and
+    // header values; only header names are kept.
+    let header_names = crate::headers::names(&headers);
     let request_metadata = serde_json::json!({
         "method": method.as_str(),
         "url": crate::cli::redacted_url(&url).as_str(),
         "query_redacted": url.query().is_some(),
         "body_bytes": json.as_ref().map_or(0, String::len),
+        "header_names": header_names,
     });
     let workload = serde_json::json!({
         "mode": if duration.is_some() { "duration" } else { "requests" },
@@ -216,10 +226,13 @@ pub async fn run_with_contract(
 
     let mut builder = client.request(method, url);
     if let Some(json) = json {
-        builder = builder
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(json);
+        // An explicit Content-Type header replaces the JSON default.
+        if !headers.contains_key(reqwest::header::CONTENT_TYPE) {
+            builder = builder.header(reqwest::header::CONTENT_TYPE, "application/json");
+        }
+        builder = builder.body(json);
     }
+    let builder = builder.headers(headers);
     let request = builder.build()?;
     let mut stats = Stats::new()?;
     let mut workers = JoinSet::new();
@@ -264,6 +277,7 @@ pub async fn run_with_contract(
         concurrency,
         duration,
         request: request_metadata,
+        header_names,
         workload,
         started_at_unix_ms,
         finished_at_unix_ms: unix_ms(),
@@ -407,6 +421,13 @@ impl Report {
             )?;
         } else {
             writeln!(out, "Mode: HTTP/1.1, fixed request count, closed loop")?;
+        }
+        if !self.header_names.is_empty() {
+            writeln!(
+                out,
+                "Headers sent: {} (values hidden)",
+                self.header_names.join(", ")
+            )?;
         }
         writeln!(out, "Warmup: none (connection setup is included)")?;
         writeln!(out, "Concurrency: {}", self.concurrency)?;

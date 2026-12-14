@@ -151,8 +151,13 @@ fn run(args: &[&str]) -> Output {
 }
 
 fn run_with_input(args: &[&str], input: &str) -> Output {
+    run_with_env(args, input, &[])
+}
+
+fn run_with_env(args: &[&str], input: &str, env: &[(&str, &str)]) -> Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_rusta-pitest"))
         .args(args)
+        .envs(env.iter().copied())
         .env("NO_PROXY", "*")
         .env("no_proxy", "*")
         .stdin(Stdio::piped())
@@ -555,6 +560,167 @@ fn mixed_outcomes_account_for_every_attempt_and_only_count_completed_statuses() 
         ],
     );
     assert_eq!(requests.len(), 4);
+}
+
+fn header_values<'a>(request: &'a Request, wanted: &str) -> Vec<&'a str> {
+    request
+        .headers
+        .iter()
+        .filter(|(name, _)| name == wanted)
+        .map(|(_, value)| value.as_str())
+        .collect()
+}
+
+#[test]
+fn get_and_post_send_headers_and_cookies_without_showing_their_values() {
+    let server = Server::start(|_, stream| respond(stream, "200 OK", b"{}"));
+    let output = run_with_env(
+        &[
+            "get",
+            &format!("{}/private", server.url),
+            "--requests",
+            "2",
+            "-H",
+            "X-Tenant:  acme ",
+            "--header",
+            "Authorization: Bearer literal-header-secret",
+            "--header-env",
+            "X-Api-Key=RUSTA_TEST_API_KEY",
+            "-b",
+            "theme=literal-cookie-secret",
+            "--cookie-env",
+            "session=RUSTA_TEST_SESSION",
+        ],
+        "",
+        &[
+            ("RUSTA_TEST_API_KEY", "env-header-secret"),
+            ("RUSTA_TEST_SESSION", "env-cookie-secret"),
+        ],
+    );
+    assert_report(
+        &output,
+        0,
+        &[
+            "Headers sent: authorization, cookie, x-api-key, x-tenant (values hidden)",
+            "Succeeded: 2",
+        ],
+    );
+    // Saved reports are checked in tests/json_output.rs.
+    let printed = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    for sentinel in [
+        "literal-header-secret",
+        "env-header-secret",
+        "literal-cookie-secret",
+        "env-cookie-secret",
+    ] {
+        assert!(!printed.contains(sentinel), "a value leaked: {printed}");
+    }
+
+    let output = run(&[
+        "post",
+        &format!("{}/items", server.url),
+        "--json",
+        "{}",
+        "-H",
+        "content-type: application/merge-patch+json",
+    ]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+
+    let requests = server.finish();
+    assert_eq!(requests.len(), 3);
+    for request in &requests[..2] {
+        assert_eq!(request.method, "GET");
+        assert_eq!(header_values(request, "x-tenant"), ["acme"]);
+        assert_eq!(
+            header_values(request, "authorization"),
+            ["Bearer literal-header-secret"]
+        );
+        assert_eq!(header_values(request, "x-api-key"), ["env-header-secret"]);
+        // Cookies share one header, ordered by name.
+        assert_eq!(
+            header_values(request, "cookie"),
+            ["session=env-cookie-secret; theme=literal-cookie-secret"]
+        );
+    }
+    // An explicit Content-Type replaces the --json default instead of adding a second one.
+    assert_eq!(requests[2].method, "POST");
+    assert_eq!(
+        header_values(&requests[2], "content-type"),
+        ["application/merge-patch+json"]
+    );
+    assert_eq!(requests[2].body, b"{}");
+}
+
+#[test]
+fn invalid_headers_and_cookies_fail_before_connecting_without_repeating_values() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let rate = ["--rate", "1", "--duration-secs", "1"];
+    let cases: Vec<Vec<&str>> = vec![
+        vec!["get", &url, "-H", "no-colon-secret"],
+        vec!["get", &url, "-H", "X-Key: line-secret\r\nX-Injected: 1"],
+        vec!["get", &url, "-H", "Bad Name-secret: value"],
+        vec!["get", &url, "-H", "Host: host-secret"],
+        vec!["get", &url, "-H", "X-Key:"],
+        vec![
+            "get",
+            &url,
+            "-H",
+            "X-A: one-secret",
+            "-H",
+            "x-a: two-secret",
+        ],
+        vec!["get", &url, "--header-env", "X-Key=value-secret"],
+        vec![
+            "get",
+            &url,
+            "--header-env",
+            "X-Key=RUSTA_TEST_UNSET_VARIABLE",
+        ],
+        vec!["get", &url, "--cookie", "cookie-file-secret"],
+        vec!["get", &url, "--cookie", "session=space secret"],
+        vec!["get", &url, "--cookie", "session=\"quoted-secret\""],
+        vec![
+            "get",
+            &url,
+            "--cookie-env",
+            "session=RUSTA_TEST_UNSET_VARIABLE",
+        ],
+        vec!["get", &url, "--cookie-env", "session=RUSTA_TEST_BAD_COOKIE"],
+        vec!["get", &url, "-H", "Cookie: a=1", "-b", "b=mixed-secret"],
+        vec![
+            "post",
+            &url,
+            &rate[0],
+            &rate[1],
+            &rate[2],
+            &rate[3],
+            "-H",
+            "Host: rate-secret",
+        ],
+    ];
+    for args in cases {
+        let output = run_with_env(&args, "", &[("RUSTA_TEST_BAD_COOKIE", "a b-secret")]);
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.starts_with("error: "), "{args:?}: {stderr}");
+        for text in [stderr.as_ref(), &String::from_utf8_lossy(&output.stdout)] {
+            assert!(
+                !text.contains("secret"),
+                "{args:?} repeated a value: {text}"
+            );
+        }
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock,
+            "invalid headers must not open a connection"
+        );
+    }
 }
 
 #[test]

@@ -5,6 +5,7 @@ mod cli;
 mod contract;
 mod cookie;
 mod demo;
+mod headers;
 mod model;
 mod openapi;
 mod output;
@@ -121,7 +122,15 @@ async fn run(cli: Cli, out: &mut impl Write) -> io::Result<ExitCode> {
             writeln!(out, "{}", target.description)?;
             writeln!(out, "GET {url}")?;
             writeln!(out, "Expected status: {expected_status}\n")?;
-            (Method::GET, cli::Options { url, run }, None)
+            (
+                Method::GET,
+                cli::Options {
+                    url,
+                    run,
+                    headers: Default::default(),
+                },
+                None,
+            )
         }
         Some(Command::Get(options)) => (Method::GET, options, None),
         Some(Command::Post { options, json }) => (Method::POST, options, json),
@@ -138,14 +147,22 @@ async fn run(cli: Cli, out: &mut impl Write) -> io::Result<ExitCode> {
         },
     };
 
+    // Read header and cookie values before any report file is created. The
+    // message names options and variables, never a value.
+    let headers = match options.headers.resolve() {
+        Ok(headers) => headers,
+        Err(error) => Cli::command()
+            .error(ErrorKind::ValueValidation, error)
+            .exit(),
+    };
     let file = match prepare_report(destination) {
         Ok(file) => file,
         Err(code) => return Ok(code),
     };
     if options.run.rate.is_some() {
-        return finish_rate(rate::run(method, options, json).await, file, out);
+        return finish_rate(rate::run(method, options, json, headers).await, file, out);
     }
-    finish_request(bench::run(method, options, json).await, file, out)
+    finish_request(bench::run(method, options, json, headers).await, file, out)
 }
 
 fn finish_rate(

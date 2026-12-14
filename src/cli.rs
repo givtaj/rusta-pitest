@@ -180,6 +180,8 @@ pub struct Options {
     pub url: Url,
     #[command(flatten)]
     pub run: RunOptions,
+    #[command(flatten)]
+    pub headers: crate::headers::HeaderOptions,
 }
 
 #[derive(Args)]

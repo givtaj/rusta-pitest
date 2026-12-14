@@ -22,8 +22,9 @@ pub async fn run(expect_status: u16) -> Result<bench::Report, bench::BenchError>
             timeout_ms: 5000,
             expect_status: Some(expect_status),
         },
+        headers: Default::default(),
     };
-    let check = bench::run(Method::GET, options, None);
+    let check = bench::run(Method::GET, options, None, Default::default());
     tokio::pin!(check);
     // Keep the fixture in this scope. Client completion (including its timeout)
     // drops any pending accept or read, with no background task to shut down.

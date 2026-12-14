@@ -24,9 +24,9 @@ use serde_json::Value;
 
 pub const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 pub const MAX_BODY_BYTES: usize = 64 * 1024;
-const MAX_HEADERS: usize = 64;
-const MAX_HEADER_VALUE_BYTES: usize = 8192;
-const MAX_HEADER_BYTES: usize = 64 * 1024;
+use crate::headers::{
+    MAX_HEADER_BYTES, MAX_HEADER_VALUE_BYTES, MAX_HEADERS, reserved as reserved_header,
+};
 const MAX_PATH_BYTES: usize = 8192;
 const MAX_QUERY_PAIRS: usize = 32;
 const MAX_QUERY_NAME_BYTES: usize = 128;
@@ -77,6 +77,11 @@ pub struct RequestSpec {
     /// one. Plan files cannot set it; they name `body_file` or `body_env`.
     #[serde(skip)]
     pub inline_body: Option<Vec<u8>>,
+    /// Headers held in memory by a request built in process, as `--rate`
+    /// builds one from `-H`/`--cookie`. Plan files cannot set them; actors
+    /// name environment variables in `headers_env` instead.
+    #[serde(skip)]
+    pub inline_headers: HeaderMap,
 }
 
 impl RequestSpec {
@@ -100,6 +105,7 @@ impl RequestSpec {
             response_schema: None,
             expect_fields: Vec::new(),
             inline_body: None,
+            inline_headers: HeaderMap::new(),
         }
     }
 
@@ -271,6 +277,14 @@ pub fn prepare(
         };
         insert_header(&mut headers, name, value, &mut header_bytes)?;
     }
+    for (name, value) in &spec.inline_headers {
+        if reserved_header(name) {
+            return Err("header_reserved".into());
+        }
+        let mut value = value.clone();
+        value.set_sensitive(true);
+        insert_header(&mut headers, name.clone(), value, &mut header_bytes)?;
+    }
     if let Some(content_type) = &spec.content_type {
         let value = HeaderValue::from_str(content_type).map_err(|_| "content_type_invalid")?;
         insert_header(&mut headers, CONTENT_TYPE, value, &mut header_bytes)?;
@@ -328,32 +342,8 @@ pub fn prepare(
     })
 }
 
-fn reserved_header(name: &HeaderName) -> bool {
-    matches!(
-        name.as_str(),
-        "host"
-            | "content-length"
-            | "transfer-encoding"
-            | "connection"
-            | "proxy-authorization"
-            | "proxy-connection"
-            | "keep-alive"
-            | "te"
-            | "trailer"
-            | "upgrade"
-            | "set-cookie"
-    )
-}
-
 fn validate_env_name(variable: &str) -> Result<(), String> {
-    let mut bytes = variable.bytes();
-    let valid_start = bytes
-        .next()
-        .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_');
-    if variable.len() > 256
-        || !valid_start
-        || !bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-    {
+    if !crate::headers::valid_env_name(variable) {
         return Err("environment_binding_name_invalid".into());
     }
     Ok(())
@@ -1129,6 +1119,63 @@ mod tests {
                 .err()
                 .unwrap(),
             "conflicting_request_headers"
+        );
+    }
+
+    #[test]
+    fn inline_headers_are_sent_hidden_and_checked_like_actor_headers() {
+        let mut request = spec("POST", "/items");
+        request.inline_headers.insert(
+            HeaderName::from_static("cookie"),
+            HeaderValue::from_static("session=synthetic"),
+        );
+        request.inline_body = Some(b"{}".to_vec());
+        let plan = prepare(&base(), &actor(), &request, Path::new("."), true, true).unwrap();
+        let sent = &plan.request.headers()["cookie"];
+        assert_eq!(sent, "session=synthetic");
+        assert!(sent.is_sensitive());
+
+        // An actor binding for the same header conflicts instead of merging.
+        let cookie_actor = Actor {
+            headers_env: BTreeMap::from([("Cookie".into(), "RUSTA_UNUSED".into())]),
+            ..Actor::default()
+        };
+        assert_eq!(
+            prepare(
+                &base(),
+                &cookie_actor,
+                &request,
+                Path::new("."),
+                false,
+                true
+            )
+            .err()
+            .unwrap(),
+            "conflicting_request_headers"
+        );
+        // So does a Content-Type header beside the request's content type.
+        request.inline_headers.clear();
+        request.inline_headers.insert(
+            CONTENT_TYPE,
+            HeaderValue::from_static("application/merge-patch+json"),
+        );
+        request.content_type = Some("application/json".into());
+        assert_eq!(
+            prepare(&base(), &actor(), &request, Path::new("."), true, true)
+                .err()
+                .unwrap(),
+            "conflicting_request_headers"
+        );
+        request.inline_headers.clear();
+        request.inline_headers.insert(
+            HeaderName::from_static("host"),
+            HeaderValue::from_static("example.com"),
+        );
+        assert_eq!(
+            prepare(&base(), &actor(), &request, Path::new("."), true, true)
+                .err()
+                .unwrap(),
+            "header_reserved"
         );
     }
 

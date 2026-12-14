@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- `get` and `post` send extra request headers and cookies, with or without
+  `--rate`: `-H`/`--header 'Name: value'` (curl style), `--header-env
+  NAME=ENV_VAR`, `-b`/`--cookie NAME=VALUE`, and `--cookie-env NAME=ENV_VAR`.
+  Each is repeatable; cookies share one `Cookie` header. The `-env` forms read
+  the value from an environment variable so credentials stay out of shell
+  history. Values are never printed or saved: terminal summaries and JSON
+  reports list only the header names (`request.header_names`,
+  `direct.header_names`), and argument errors name the option and variable,
+  never the value. An explicit `Content-Type` header replaces the `--json`
+  default.
 - The 2,000 arrivals/second ceiling for workload groups and `--rate` is now
   checked with real requests: calibration tests send 2,000 requests/second for
   5 seconds to a loopback server through `workload run` and `--rate`, and
