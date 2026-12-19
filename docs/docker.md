@@ -18,7 +18,7 @@ docker run --rm ghcr.io/givtaj/rusta-pitest:main demo
 | --- | --- |
 | `main` | The development branch as of the last publication, which a maintainer starts by hand |
 | `sha-` and 12 characters | One published commit of `main`; it does not move |
-| a version, such as `0.1.0-alpha.12` | That release tag; it is never replaced |
+| a version, such as `0.1.0-alpha.13` | That release tag; it is never replaced |
 | `latest` | The newest published version |
 
 Release tags up to `v0.1.0-alpha.11` have no `Dockerfile`, so versions and
@@ -233,7 +233,7 @@ give the `check` service `stop_grace_period: 60s`, so that
 This setup keeps the check as one container that stays listed after it exits,
 reruns the same command, keeps every report in a named volume and reads a
 credential from a Compose secret instead of an environment variable. It needs
-an image from after `0.1.0-alpha.12`, such as `main`.
+`0.1.0-alpha.13` or later, or `main`.
 
 ```yaml
 services:

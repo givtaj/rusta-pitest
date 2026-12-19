@@ -35,7 +35,7 @@
         <a class="brand" href="#main"
           ><img src="mark.svg" width="36" height="32" alt="" />rusta-pitest</a
         >
-        <span class="stage">alpha.12</span>
+        <span class="stage">alpha.13</span>
         <button
           id="menu"
           aria-label="Menu"
@@ -282,7 +282,7 @@
             ><br />
             <a
               class="doclink"
-              href="https://github.com/givtaj/rusta-pitest/blob/v0.1.0-alpha.12/README.md#check-your-own-api"
+              href="https://github.com/givtaj/rusta-pitest/blob/v0.1.0-alpha.13/README.md#check-your-own-api"
               >Check your own API <span aria-hidden="true">↗</span></a
             >
           </div>
@@ -306,9 +306,9 @@
                 </div>
                 <pre
                   class="command"
-                ><code id="code-docker">docker run --rm ghcr.io/givtaj/rusta-pitest:0.1.0-alpha.12 demo</code></pre>
+                ><code id="code-docker">docker run --rm ghcr.io/givtaj/rusta-pitest:0.1.0-alpha.13 demo</code></pre>
                 <p class="tab-note">
-                  The alpha.12 image for Linux x86_64 and arm64, built from the release tag.
+                  The alpha.13 image for Linux x86_64 and arm64, built from the release tag.
                   <a href="https://github.com/givtaj/rusta-pitest/blob/main/docs/docker.md"
                     >Docker guide</a
                   >
@@ -322,17 +322,17 @@
                 </div>
                 <pre
                   class="command"
-                ><code id="code-mac">A=rusta-pitest-v0.1.0-alpha.12-aarch64-apple-darwin
-B=https://github.com/givtaj/rusta-pitest/releases/download/v0.1.0-alpha.12
+                ><code id="code-mac">A=rusta-pitest-v0.1.0-alpha.13-aarch64-apple-darwin
+B=https://github.com/givtaj/rusta-pitest/releases/download/v0.1.0-alpha.13
 curl -fsSL -O "$B/$A.tar.gz" -O "$B/SHA256SUMS" &amp;&amp;
   grep "$A" SHA256SUMS | shasum -a 256 -c - &amp;&amp;
   tar -xzf "$A.tar.gz" &amp;&amp; cd "$A" &amp;&amp;
   ./rusta-pitest demo</code></pre>
                 <p class="tab-note">
-                  Use an empty folder. This downloads alpha.12, stops if the SHA-256 does
+                  Use an empty folder. This downloads alpha.13, stops if the SHA-256 does
                   not match, then runs the demo. The binary is not signed or notarized.
                   <a
-                    href="https://github.com/givtaj/rusta-pitest/blob/v0.1.0-alpha.12/README.md#install-the-alpha"
+                    href="https://github.com/givtaj/rusta-pitest/blob/v0.1.0-alpha.13/README.md#install-the-alpha"
                     >Manual steps</a
                   >
                 </p>
@@ -344,17 +344,17 @@ curl -fsSL -O "$B/$A.tar.gz" -O "$B/SHA256SUMS" &amp;&amp;
                 </div>
                 <pre
                   class="command"
-                ><code id="code-linux">A=rusta-pitest-v0.1.0-alpha.12-x86_64-unknown-linux-gnu
-B=https://github.com/givtaj/rusta-pitest/releases/download/v0.1.0-alpha.12
+                ><code id="code-linux">A=rusta-pitest-v0.1.0-alpha.13-x86_64-unknown-linux-gnu
+B=https://github.com/givtaj/rusta-pitest/releases/download/v0.1.0-alpha.13
 curl -fsSL -O "$B/$A.tar.gz" -O "$B/SHA256SUMS" &amp;&amp;
   grep "$A" SHA256SUMS | sha256sum -c - &amp;&amp;
   tar -xzf "$A.tar.gz" &amp;&amp; cd "$A" &amp;&amp;
   ./rusta-pitest demo</code></pre>
                 <p class="tab-note">
-                  Use an empty folder. This downloads alpha.12, stops if the SHA-256 does
+                  Use an empty folder. This downloads alpha.13, stops if the SHA-256 does
                   not match, then runs the demo. Needs Ubuntu 24.04 or a compatible glibc.
                   <a
-                    href="https://github.com/givtaj/rusta-pitest/blob/v0.1.0-alpha.12/README.md#install-the-alpha"
+                    href="https://github.com/givtaj/rusta-pitest/blob/v0.1.0-alpha.13/README.md#install-the-alpha"
                     >Manual steps</a
                   >
                 </p>
@@ -366,10 +366,10 @@ curl -fsSL -O "$B/$A.tar.gz" -O "$B/SHA256SUMS" &amp;&amp;
                 </div>
                 <pre class="command"><code id="code-cargo">cargo install --locked \
   --git https://github.com/givtaj/rusta-pitest.git \
-  --tag v0.1.0-alpha.12 rusta-pitest &amp;&amp;
+  --tag v0.1.0-alpha.13 rusta-pitest &amp;&amp;
   rusta-pitest demo</code></pre>
                 <p class="tab-note">
-                  Builds alpha.12 from source with a current stable Rust toolchain and
+                  Builds alpha.13 from source with a current stable Rust toolchain and
                   requires Cargo’s bin directory on your PATH.
                 </p>
               </div>
@@ -589,9 +589,9 @@ Outcomes: passed=30, scheduler_late=10</code></pre>
           <summary>Measurement details and limits</summary>
           <ul>
             <li>
-              One machine generates the load. The CLI accepts 1–2,000 requests per second
-              with <code>--rate</code>. What you can sustain depends on the machine and
-              target.
+              One machine generates the load. The CLI accepts up to 2,000 requests per
+              second with <code>--rate</code>, fractions such as 0.5 included. What you
+              can sustain depends on the machine and target.
             </li>
             <li>
               Fixed rate allows up to 128 requests in flight. On-time offers that find their
@@ -637,7 +637,7 @@ Outcomes: passed=30, scheduler_late=10</code></pre>
             </p>
             <a
               class="doclink"
-              href="https://github.com/givtaj/rusta-pitest/blob/v0.1.0-alpha.12/docs/workloads.md#private-actor-fixtures"
+              href="https://github.com/givtaj/rusta-pitest/blob/v0.1.0-alpha.13/docs/workloads.md#private-actor-fixtures"
               >Reproduce the tenant check <span aria-hidden="true">↗</span></a
             >
           </div>
@@ -708,7 +708,7 @@ Outcomes: passed=30, scheduler_late=10</code></pre>
                   <span id="fixture-server"
                     >In a second terminal, start the
                     <a
-                      href="https://github.com/givtaj/rusta-pitest/blob/v0.1.0-alpha.12/docs/workloads.md#try-a-synthetic-local-workload"
+                      href="https://github.com/givtaj/rusta-pitest/blob/v0.1.0-alpha.13/docs/workloads.md#try-a-synthetic-local-workload"
                       >loopback fixture</a
                     >
                     and leave it running. Then paste this in the extracted archive folder.
@@ -742,7 +742,7 @@ export RUSTA_DEMO_CASE_COOKIE='session=bob'
           <ul class="resource-list">
             <li>
               <a
-                href="https://github.com/givtaj/rusta-pitest/blob/v0.1.0-alpha.12/README.md#check-your-own-api"
+                href="https://github.com/givtaj/rusta-pitest/blob/v0.1.0-alpha.13/README.md#check-your-own-api"
                 >Check your own API</a
               >
               <p>
@@ -752,7 +752,7 @@ export RUSTA_DEMO_CASE_COOKIE='session=bob'
             </li>
             <li>
               <a
-                href="https://github.com/givtaj/rusta-pitest/blob/v0.1.0-alpha.12/docs/workloads.md"
+                href="https://github.com/givtaj/rusta-pitest/blob/v0.1.0-alpha.13/docs/workloads.md"
                 >Write a workload</a
               >
               <p>
@@ -762,7 +762,7 @@ export RUSTA_DEMO_CASE_COOKIE='session=bob'
             </li>
             <li>
               <a
-                href="https://github.com/givtaj/rusta-pitest/blob/v0.1.0-alpha.12/docs/json-reports.md"
+                href="https://github.com/givtaj/rusta-pitest/blob/v0.1.0-alpha.13/docs/json-reports.md"
                 >Read a JSON report</a
               >
               <p>Identify the report kind and schema version before evaluating results.</p>
@@ -809,10 +809,10 @@ export RUSTA_DEMO_CASE_COOKIE='session=bob'
         </span>
         <span>Apache 2.0</span
         ><a
-          href="https://github.com/givtaj/rusta-pitest/blob/v0.1.0-alpha.12/CONTRIBUTING.md"
+          href="https://github.com/givtaj/rusta-pitest/blob/v0.1.0-alpha.13/CONTRIBUTING.md"
           >Contribute</a
-        ><a href="https://github.com/givtaj/rusta-pitest/releases/tag/v0.1.0-alpha.12"
-          >alpha.12 notes</a
+        ><a href="https://github.com/givtaj/rusta-pitest/releases/tag/v0.1.0-alpha.13"
+          >alpha.13 notes</a
         >
       </div>
     </footer>
