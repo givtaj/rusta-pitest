@@ -92,6 +92,17 @@ mid-run is `inconclusive` with exit `3`, every lost offer counted as
 tests in `tests/calibration.rs` are part of `cargo test` on every supported
 platform; none may be ignored.
 
+From alpha.13 onward, built and extracted binaries must send header and
+cookie values read with `--header-file`, `--cookie-file` and a `NAME_FILE`
+binding to a loopback fixture that sees each value, while the saved report,
+standard output and standard error contain none of them and the report lists
+only the header names. Setting both `NAME` and `NAME_FILE` must exit `2`
+before any request. Passing and failing runs must end standard error with a
+`Result:` line whose run ID matches the report's `run_id`; `--output` with
+`{run_id}` or `{time}` must create the file with that ID or start time; and an
+unknown `{name}` placeholder must exit `2` before any request and create no
+file.
+
 The initial public alpha has 46 Rust tests. The Python suite includes four
 offline build-provenance regressions and notice-generation tests. The final
 published release records the observed counts; all discovered tests must pass.
