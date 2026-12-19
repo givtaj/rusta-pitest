@@ -1,7 +1,33 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-alpha.13 — Headers, file secrets and run IDs
 
+- `get` and `post` send extra request headers and cookies, with or without
+  `--rate`: `-H`/`--header 'Name: value'` (curl style), `--header-env
+  NAME=ENV_VAR`, `-b`/`--cookie NAME=VALUE`, and `--cookie-env NAME=ENV_VAR`.
+  Each is repeatable; cookies share one `Cookie` header. The `-env` forms read
+  the value from an environment variable so credentials stay out of shell
+  history. Values are never printed or saved: terminal summaries and JSON
+  reports list only the header names (`request.header_names`,
+  `direct.header_names`), and argument errors name the option and variable,
+  never the value. An explicit `Content-Type` header replaces the `--json`
+  default.
+- `get` and `post` accept `--header-file NAME=PATH` and
+  `--cookie-file NAME=PATH` to read a value from a file, such as a Docker
+  secret. Every environment binding also accepts `NAME_FILE` naming a file
+  when `NAME` is not set: `--header-env`, `--cookie-env`, suite `--auth-env`,
+  and a workload's `headers_env`, `fixtures`, `body_env` and
+  `idempotency_key_env`. Setting both is an error. Files are capped at 64 KiB
+  and lose only trailing line breaks; errors never show the value or the path.
+- Every run that produces a result ends with one line on stderr naming the
+  result, the run ID and the start and end time in UTC:
+  `Result: PASS | run run-… | started 2026-12-14 16:59:11 UTC | ended …`.
+  Logs that keep earlier runs, such as a restarted container's, show which
+  result is new. Request, profile, suite and capacity reports now carry
+  `run_id` too; workload and `--rate` reports use the same ID.
+- `--output` accepts `{run_id}` and `{time}` (the run's UTC start, such as
+  `20261214T165911Z`) in the path, so one fixed command saves every run to its
+  own file. Unknown `{name}` placeholders are refused before any request.
 - Plan errors name the field and what it accepts. A refused workload or
   capacity plan used to report only a code such as
   `invalid_workload_structure`; it now adds the field's path and the accepted
@@ -13,22 +39,6 @@
 - Rates below one per second. Workload phase rates and `--rate` accept up to 6
   decimal places: `0.25` offers one request every 4 seconds. Whole rates
   schedule exactly as before and stay integers in reports.
-- Every run that produces a result ends with one line on stderr naming the
-  result, the run ID and the start and end time in UTC:
-  `Result: PASS | run run-… | started 2026-12-14 16:59:11 UTC | ended …`.
-  Logs that keep earlier runs, such as a restarted container's, show which
-  result is new. Request, profile, suite and capacity reports now carry
-  `run_id` too; workload and `--rate` reports use the same ID.
-- `--output` accepts `{run_id}` and `{time}` (the run's UTC start, such as
-  `20261214T165911Z`) in the path, so one fixed command saves every run to its
-  own file. Unknown `{name}` placeholders are refused before any request.
-- `get` and `post` accept `--header-file NAME=PATH` and
-  `--cookie-file NAME=PATH` to read a value from a file, such as a Docker
-  secret. Every environment binding also accepts `NAME_FILE` naming a file
-  when `NAME` is not set: `--header-env`, `--cookie-env`, suite `--auth-env`,
-  and a workload's `headers_env`, `fixtures`, `body_env` and
-  `idempotency_key_env`. Setting both is an error. Files are capped at 64 KiB
-  and lose only trailing line breaks; errors never show the value or the path.
 - Workload reports add `sequence_latency`, the p50, p95, p99 and maximum time
   of whole sequences, from the first step's start to the end of the last step
   that ran, and `sequence_series` with the same per sequence group and phase.
@@ -36,22 +46,17 @@
   volume mounted there is writable. [Docker](docs/docker.md#keep-a-check-you-can-rerun)
   adds a Compose example that keeps a rerunnable check, its reports in a
   volume, and its credential in a Compose secret.
-- `get` and `post` send extra request headers and cookies, with or without
-  `--rate`: `-H`/`--header 'Name: value'` (curl style), `--header-env
-  NAME=ENV_VAR`, `-b`/`--cookie NAME=VALUE`, and `--cookie-env NAME=ENV_VAR`.
-  Each is repeatable; cookies share one `Cookie` header. The `-env` forms read
-  the value from an environment variable so credentials stay out of shell
-  history. Values are never printed or saved: terminal summaries and JSON
-  reports list only the header names (`request.header_names`,
-  `direct.header_names`), and argument errors name the option and variable,
-  never the value. An explicit `Content-Type` header replaces the `--json`
-  default.
 - The 2,000 arrivals/second ceiling for workload groups and `--rate` is now
   checked with real requests: calibration tests send 2,000 requests/second for
   5 seconds to a loopback server through `workload run` and `--rate`, and
   require at least 99.9% of offers to start within the start-lag bounds. A
   test fails if the accepted ceiling rises above the rate these tests send.
   Before, only the scheduler with a stubbed HTTP call was checked at that rate.
+- Report schema versions stay at 2 for workload reports and 1 for request,
+  suite and capacity reports. The changes above add fields.
+
+See the [alpha.13 release notes](docs/releases/v0.1.0-alpha.13.md) for the
+upgrade notes and a loopback walkthrough of headers, file secrets and run IDs.
 
 ## 0.1.0-alpha.12 — Accurate load measurement
 
