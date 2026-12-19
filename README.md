@@ -8,7 +8,9 @@ a versioned JSON report.
 
 Start with the [local HTTP demo](#try-one-http-check). To measure latency
 without hiding server stalls, try a [fixed-rate run](#fixed-rate-runs-for-latency-work)
-with the [alpha.12 walkthrough](docs/releases/v0.1.0-alpha.12.md). To see
+with the [fixed-rate walkthrough](docs/releases/v0.1.0-alpha.12.md). To check
+an API that needs a token or a session cookie, follow the
+[alpha.13 walkthrough](docs/releases/v0.1.0-alpha.13.md). To see
 whether a specific actor received its expected response fields, try the
 [First Signal walkthrough](docs/releases/v0.1.0-alpha.11.md).
 Find other commands in [Choose an API check](docs/README.md).
@@ -84,22 +86,22 @@ To execute all 32 requests against a local fixture, follow the
 
 From [GitHub Releases](https://github.com/givtaj/rusta-pitest/releases),
 download `SHA256SUMS` and the archive for your platform from the same release.
-Choose `v0.1.0-alpha.12` when its archives are listed. Until then, use the
-[published alpha.11](https://github.com/givtaj/rusta-pitest/releases/tag/v0.1.0-alpha.11),
-which has the demo and First Signal but not `--rate` or the `inconclusive`
-verdict, or build from this source checkout. The Linux x86_64 binary
-requires Ubuntu 24.04 or a compatible glibc environment. The macOS binary
-targets Apple silicon. CLI options and JSON report schemas may change in later
-alpha versions.
+Choose `v0.1.0-alpha.13` when its archives are listed. Until then, use the
+[published alpha.12](https://github.com/givtaj/rusta-pitest/releases/tag/v0.1.0-alpha.12),
+which has `--rate` and the `inconclusive` verdict but not headers, cookies,
+file secrets or the `Result:` line, or build from this source checkout. The
+Linux x86_64 binary requires Ubuntu 24.04 or a compatible glibc environment.
+The macOS binary targets Apple silicon. CLI options and JSON report schemas may
+change in later alpha versions.
 
 Compute the digest with the command for your platform. If you downloaded
-alpha.11, substitute `alpha.11` in the archive filename.
+alpha.12, substitute `alpha.12` in the archive filename.
 
 ```sh
 # macOS arm64
-shasum -a 256 rusta-pitest-v0.1.0-alpha.12-aarch64-apple-darwin.tar.gz
+shasum -a 256 rusta-pitest-v0.1.0-alpha.13-aarch64-apple-darwin.tar.gz
 # Linux x86_64
-sha256sum rusta-pitest-v0.1.0-alpha.12-x86_64-unknown-linux-gnu.tar.gz
+sha256sum rusta-pitest-v0.1.0-alpha.13-x86_64-unknown-linux-gnu.tar.gz
 ```
 
 Compare the complete digest and filename with the matching line in
@@ -113,7 +115,7 @@ current stable Rust toolchain.
 
 ```sh
 cargo install --locked --git https://github.com/givtaj/rusta-pitest.git \
-  --tag v0.1.0-alpha.12 rusta-pitest
+  --tag v0.1.0-alpha.13 rusta-pitest
 rusta-pitest --version
 ```
 
@@ -121,7 +123,7 @@ This alpha is distributed through GitHub; no crates.io publication is required.
 The repository development examples below use `cargo run --release -- ...`;
 after installation, use `rusta-pitest ...` with the same arguments.
 
-See the [alpha.12 release notes](docs/releases/v0.1.0-alpha.12.md),
+See the [alpha.13 release notes](docs/releases/v0.1.0-alpha.13.md),
 [release thresholds](docs/release-policy.md), and [changelog](CHANGELOG.md).
 The release thresholds govern release quality. Authored workloads additionally
 provide per-run latency and failure thresholds; direct benchmarks and generated

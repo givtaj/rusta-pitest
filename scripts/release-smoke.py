@@ -37,6 +37,7 @@ def main():
     api_headers = []
     suite_cookie_headers = []
     workload_headers = []
+    file_headers = []
     workload_writes = []
     tenant_reads = []
     lock = threading.Lock()
@@ -173,6 +174,10 @@ def main():
                     "ok": authenticated, "denied": not authenticated,
                     "private": "rusta-workload-response-secret",
                 }).encode()
+            elif self.path == "/file-headers":
+                with lock:
+                    file_headers.append(tuple(self.headers.get(name)
+                                              for name in ("Authorization", "Cookie", "X-Api-Key")))
             elif self.path == "/workload-write":
                 with lock:
                     workload_writes.append((body, self.headers.get("Idempotency-Key")))
@@ -377,6 +382,61 @@ def main():
             assert late > 0 and counts["unsent"] == late, counts
             print(f"Fixed rate verified: a paused client lost {late} of 40 offers to scheduler_late "
                   "and exited 3; a failing target exited 1.")
+
+            # Header and cookie values read from files, directly or through
+            # NAME_FILE, must reach the fixture and never the report or output.
+            file_secrets = {"header": "rusta-smoke-header-file-secret",
+                            "cookie": "rusta-smoke-cookie-file-secret",
+                            "env": "rusta-smoke-env-file-secret"}
+            for name, value in file_secrets.items():
+                (directory / f"{name}.secret").write_text(f"{value}\r\n")
+            file_arguments = ["get", f"{origin}/file-headers",
+                              "--header-file", "Authorization=header.secret",
+                              "--cookie-file", "session=cookie.secret",
+                              "--header-env", "X-Api-Key=RUSTA_SMOKE_API_KEY"]
+            file_environment = {"RUSTA_SMOKE_API_KEY": None,
+                                "RUSTA_SMOKE_API_KEY_FILE": "env.secret"}
+            result = run([*file_arguments, "--output", "file-headers.json"],
+                         environment=file_environment)
+            assert file_headers == [(file_secrets["header"], f"session={file_secrets['cookie']}",
+                                     file_secrets["env"])], file_headers
+            saved = (directory / "file-headers.json").read_text()
+            assert json.loads(saved)["runs"][0]["report"]["request"]["header_names"] == [
+                "authorization", "cookie", "x-api-key"]
+            for value in file_secrets.values():
+                assert value not in saved and value not in result.stdout + result.stderr
+            before = len(requests)
+            result = run(file_arguments, expected=2,
+                         environment={**file_environment, "RUSTA_SMOKE_API_KEY": "set-too"})
+            assert "RUSTA_SMOKE_API_KEY_FILE" in result.stderr and "set-too" not in result.stderr
+            assert len(requests) == before, "NAME and NAME_FILE both set must fail before traffic"
+
+            # Every run ends with a Result line on stderr naming the run ID
+            # that the report and the {run_id} and {time} filenames carry.
+            summary = re.compile(r"Result: (PASS|FAIL) \| run (run-\d+-\d+) \| "
+                                 r"started \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC \| "
+                                 r"ended \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC")
+
+            def summarized(result, expected):
+                last = result.stderr.splitlines()[-1]
+                matched = summary.fullmatch(last)
+                assert matched and matched.group(1) == expected, result.stderr
+                return matched.group(2)
+
+            run_id = summarized(run(["get", f"{origin}/ok", "--output", "run-{run_id}.json"]), "PASS")
+            assert json.loads((directory / f"run-{run_id}.json").read_text())["run_id"] == run_id
+            run_id = summarized(run(["get", f"{origin}/failure", "--output", "failed-{time}.json"],
+                                    expected=1), "FAIL")
+            stamped = [path.name for path in directory.glob("failed-*.json")]
+            assert len(stamped) == 1 and re.fullmatch(r"failed-\d{8}T\d{6}Z\.json", stamped[0]), stamped
+            assert json.loads((directory / stamped[0]).read_text())["run_id"] == run_id
+            before = len(requests)
+            result = run(["get", f"{origin}/ok", "--output", "run-{date}.json"], expected=2)
+            assert "unknown placeholder {date}" in result.stderr and "Result:" not in result.stderr
+            assert len(requests) == before and not list(directory.glob("run-{date}*")), (
+                "an unknown --output placeholder must fail before traffic")
+            print("File secrets and run IDs verified: header, cookie and NAME_FILE values reached "
+                  "the fixture only; Result lines matched {run_id} and {time} reports.")
 
             # Exercise the feature using this exact executable, including when
             # the caller is testing the extracted release archive's binary.
@@ -1092,7 +1152,7 @@ components:
         server.shutdown()
         server.server_close()
         worker.join(timeout=2)
-    print(f"Release smoke passed: {version}; GET, POST, duration, statuses, timeout, JSON accounting, OpenAPI JSON/YAML/URL generation and byte limits, decoded alias budgets, expanded schema preflight, previews, authenticated GET/HEAD, cookie bindings/isolation/denial, reserved path data, partial-EOF cancellation, schema failure, workload actors/phases/denial/accounting, structured query encoding/preflight/redaction, private per-actor tenant fixtures, First Signal verdicts and exit parity, fixed-rate verdicts and exit codes, write opt-in/replay, thresholds/capture loss, redaction and output preservation")
+    print(f"Release smoke passed: {version}; GET, POST, duration, statuses, timeout, JSON accounting, OpenAPI JSON/YAML/URL generation and byte limits, decoded alias budgets, expanded schema preflight, previews, authenticated GET/HEAD, cookie bindings/isolation/denial, reserved path data, partial-EOF cancellation, schema failure, workload actors/phases/denial/accounting, structured query encoding/preflight/redaction, private per-actor tenant fixtures, First Signal verdicts and exit parity, fixed-rate verdicts and exit codes, header/cookie file secrets, Result lines and output placeholders, write opt-in/replay, thresholds/capture loss, redaction and output preservation")
 
 
 if __name__ == "__main__":
