@@ -805,14 +805,13 @@ fn header_and_cookie_values_can_come_from_files() {
 }
 
 /// `--rate` holds its plan and JSON body in memory: nothing appears in the
-/// CLI's temporary directory while a POST run is in flight. SIGTERM ends the
-/// run at once and publishes no report. (SIGHUP is not tested: a runner
-/// started under `nohup` passes it on as ignored.)
+/// CLI's temporary directory while a POST run is in flight. SIGTERM stops the
+/// run as Ctrl-C does: it drains, saves an interrupted report and leaves no
+/// temporary file behind. (SIGHUP is not tested: a runner started under
+/// `nohup` passes it on as ignored.)
 #[cfg(unix)]
 #[test]
-fn rate_writes_nothing_to_disk_and_stops_at_once_when_terminated() {
-    use std::os::unix::process::ExitStatusExt;
-
+fn rate_writes_nothing_to_disk_and_saves_an_interrupted_report_when_terminated() {
     let arrived = Arc::new(AtomicUsize::new(0));
     let server_arrived = Arc::clone(&arrived);
     let server = Server::start(move |_, stream| {
@@ -860,13 +859,19 @@ fn rate_writes_nothing_to_disk_and_stops_at_once_when_terminated() {
     assert!(killed.success());
     let output = wait(child.0.take().unwrap());
     server.finish();
-    assert_eq!(output.status.signal(), Some(15), "{output:?}");
-    assert!(!Path::new(&dir.report_path()).exists());
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(dir.report()["interrupted"], true);
     assert!(
         dir.temporary_files().is_empty(),
         "{:?}",
         dir.temporary_files()
     );
+    let leftovers: Vec<_> = fs::read_dir(&dir.0)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .filter(|name| name.to_string_lossy().ends_with(".tmp"))
+        .collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
 }
 
 #[test]
