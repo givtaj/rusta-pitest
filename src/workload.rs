@@ -1602,7 +1602,7 @@ async fn run_plan(plan: Plan, options: Options, executor: Executor) -> Result<Va
         ));
     }
     let client = workload_http::client(plan.timeout_ms)?;
-    let mut signal: Signal = Box::pin(tokio::signal::ctrl_c());
+    let mut signal = stop_signal();
     let mut setup_rows = Vec::new();
     let mut setup_failed = false;
     let mut interrupted = false;
@@ -1744,6 +1744,24 @@ async fn run_plan(plan: Plan, options: Options, executor: Executor) -> Result<Va
 }
 
 pub(crate) type Signal = Pin<Box<dyn Future<Output = std::io::Result<()>> + Send>>;
+
+/// Ctrl-C or SIGTERM: either one stops a run early, and the run keeps its
+/// report. `kill`, `timeout` and most process managers send SIGTERM.
+pub(crate) fn stop_signal() -> Signal {
+    Box::pin(async {
+        #[cfg(unix)]
+        {
+            use tokio::signal::unix::{SignalKind, signal};
+            let mut terminate = signal(SignalKind::terminate())?;
+            tokio::select! {
+                result = tokio::signal::ctrl_c() => result,
+                _ = terminate.recv() => Ok(()),
+            }
+        }
+        #[cfg(not(unix))]
+        tokio::signal::ctrl_c().await
+    })
+}
 
 /// What the open-loop engine needs to run a validated plan.
 struct Engine<'a> {
