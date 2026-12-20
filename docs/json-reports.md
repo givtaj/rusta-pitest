@@ -12,7 +12,8 @@ Capacity sweeps use schema version 1 with `kind: workload_capacity`. See the
 
 Use `--output FILE` before or after a command to save one JSON document while
 keeping the normal terminal output. It works with `get`, `post`, `target`,
-`profile sleepapi`, and confirmed wizard runs.
+`profile sleepapi`, `demo`, and wizard runs (the wizard's demo choice runs
+without a confirmation).
 
 ```sh
 cargo run --locked --release -- get http://127.0.0.1:4301/api/hello \
