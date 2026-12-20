@@ -1183,6 +1183,22 @@ fn wizard_catalogue_cancellation_and_eof_never_connect() {
 }
 
 #[test]
+fn wizard_offers_the_demo_first_and_defaults_to_it() {
+    for input in ["0\n", "\n"] {
+        let output = run_with_input(&["wizard"], input);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let demo = stdout.find("0) Demo").expect("demo is offered");
+        let roots = stdout.find("1) Roots greeting").expect("roots is offered");
+        assert!(demo < roots, "demo must be listed before the Roots presets");
+        assert_report(
+            &output,
+            0,
+            &["Succeeded: 1", "Unexpected status: 0", "Latency samples: 1"],
+        );
+    }
+}
+
+#[test]
 fn wizard_sleepapi_profile_runs_all_four_routes_with_scenario_defaults() {
     let server = Server::start(|_, stream| respond(stream, "503 Service Unavailable", b"{}"));
     let input = format!(

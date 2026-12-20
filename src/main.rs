@@ -68,15 +68,7 @@ async fn run(cli: Cli, out: &mut impl Write) -> io::Result<ExitCode> {
     let destination = destination.as_deref();
     let (method, options, json) = match cli.command {
         Some(Command::Demo { expect_status }) => {
-            let file = match prepare_report(destination) {
-                Ok(file) => file,
-                Err(code) => return Ok(code),
-            };
-            let result = demo::run(expect_status).await;
-            if let Ok(report) = &result {
-                report.print_verdict(out, &Method::GET, "/health", Some(expect_status))?;
-            }
-            return finish_request(result, file, out, &stamp);
+            return run_demo(expect_status, destination, out, &stamp).await;
         }
         Some(Command::Openapi {
             command:
@@ -147,6 +139,9 @@ async fn run(cli: Cli, out: &mut impl Write) -> io::Result<ExitCode> {
         Some(Command::Post { options, json }) => (Method::POST, options, json),
         Some(Command::Wizard) | None => match wizard::run(out) {
             Ok(Some(wizard::Request::Http(method, options, json))) => (method, options, json),
+            Ok(Some(wizard::Request::Demo)) => {
+                return run_demo(200, destination, out, &stamp).await;
+            }
             Ok(Some(wizard::Request::Profile(options))) => {
                 return Ok(run_profile(options, destination, out, &stamp).await);
             }
@@ -180,6 +175,23 @@ async fn run(cli: Cli, out: &mut impl Write) -> io::Result<ExitCode> {
         out,
         &stamp,
     )
+}
+
+async fn run_demo(
+    expect_status: u16,
+    destination: Option<&Path>,
+    out: &mut impl Write,
+    stamp: &output::RunStamp,
+) -> io::Result<ExitCode> {
+    let file = match prepare_report(destination) {
+        Ok(file) => file,
+        Err(code) => return Ok(code),
+    };
+    let result = demo::run(expect_status).await;
+    if let Ok(report) = &result {
+        report.print_verdict(out, &Method::GET, "/health", Some(expect_status))?;
+    }
+    finish_request(result, file, out, stamp)
 }
 
 fn finish_rate(
