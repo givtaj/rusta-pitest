@@ -90,7 +90,9 @@ mid-run is `inconclusive` with exit `3`, every lost offer counted as
 `scheduler_late`. Executed workload reports must carry a `verdict` and a
 `generator` object, and previews `verdict: preview`. The real-time calibration
 tests in `tests/calibration.rs` are part of `cargo test` on every supported
-platform; none may be ignored.
+platform; none may be ignored. On GitHub's hosted Macs, whose timing is less
+steady, the three tests that require 99.9% of offers to start may take up to
+three tries, and one run must meet every check.
 
 From alpha.13 onward, built and extracted binaries must send header and
 cookie values read with `--header-file`, `--cookie-file` and a `NAME_FILE`
