@@ -162,8 +162,8 @@ other external service.
   is a convenience and not a release artifact; no threshold above depends on
   it.
 - Direct benchmarks use HTTP/HTTPS over HTTP/1.1 with closed-loop concurrency,
-  or fixed-rate open-loop arrivals with `--rate`, and connection reuse. Custom
-  headers and session cookies are not supported by those commands. OpenAPI
+  or fixed-rate open-loop arrivals with `--rate`, and connection reuse. From
+  alpha.13, `get` and `post` also send custom headers and cookies. OpenAPI
   suites support documented scalar headers, bearer, header API-key and cookie
   authentication, with explicitly selected GET/HEAD execution.
   Neither mode enables proxies, automatic retries, redirects, warmup, or

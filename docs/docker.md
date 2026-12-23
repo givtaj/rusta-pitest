@@ -11,12 +11,12 @@ Container Registry with the
 needs no build and no GitHub account.
 
 ```sh
-docker run --rm ghcr.io/givtaj/rusta-pitest:main demo
+docker run --rm ghcr.io/givtaj/rusta-pitest:latest demo
 ```
 
 | Tag | What it is |
 | --- | --- |
-| `main` | The development branch as of the last publication, which a maintainer starts by hand |
+| `main` | The development branch as of the last publication, which a maintainer starts by hand; it can be older than `latest` |
 | `sha-` and 12 characters | One published commit of `main`; it does not move |
 | a version, such as `0.1.0-alpha.13` | That release tag; it is never replaced |
 | `latest` | The newest published version |
@@ -31,8 +31,8 @@ The rest of this page writes `rusta-pitest` for the image. Either put the full
 name in its place, or give the image that short name once:
 
 ```sh
-docker pull ghcr.io/givtaj/rusta-pitest:main
-docker tag ghcr.io/givtaj/rusta-pitest:main rusta-pitest
+docker pull ghcr.io/givtaj/rusta-pitest:latest
+docker tag ghcr.io/givtaj/rusta-pitest:latest rusta-pitest
 ```
 
 ## Run the demo
@@ -217,7 +217,7 @@ services:
       retries: 15
 
   check:
-    image: ghcr.io/givtaj/rusta-pitest:main
+    image: ghcr.io/givtaj/rusta-pitest:latest
     command: ["get", "http://api:8000/health", "--expect-status", "200"]
     depends_on:
       api:
@@ -235,7 +235,7 @@ give the `check` service `stop_grace_period: 60s`, so that
 This setup keeps the check as one container that stays listed after it exits,
 reruns the same command, keeps every report in a named volume and reads a
 credential from a Compose secret instead of an environment variable. It needs
-`0.1.0-alpha.13` or later, or `main`.
+`0.1.0-alpha.13` or later.
 
 ```yaml
 services:
@@ -247,7 +247,7 @@ services:
       retries: 15
 
   check:
-    image: ghcr.io/givtaj/rusta-pitest:main
+    image: ghcr.io/givtaj/rusta-pitest:latest
     command:
       - workload
       - run

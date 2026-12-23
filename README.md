@@ -48,7 +48,7 @@ published image for Linux x86_64 and arm64.
 saving reports and building the image yourself.
 
 ```sh
-docker run --rm ghcr.io/givtaj/rusta-pitest:main demo
+docker run --rm ghcr.io/givtaj/rusta-pitest:latest demo
 ```
 
 ## Preview a workload
