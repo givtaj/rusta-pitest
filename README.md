@@ -146,10 +146,11 @@ API_URL='http://127.0.0.1:8000/health'
 From the source checkout, use
 `cargo run --locked -- get "$API_URL" --expect-status 200` with the same URL.
 
-The first line is the verdict, such as
+Builds newer than alpha.13 print the verdict first, such as
 `PASS — GET /health returned 200 (expected 200)`, followed by the measurements.
-The CLI exits with code `0` when the response matches. To try a check with a
-temporary server, follow the local example below.
+Alpha.13 starts with the measurements. The CLI exits with code `0` when the
+response matches. To try a check with a temporary server, follow the local
+example below.
 
 ### APIs that need a token or a session cookie
 
