@@ -53,7 +53,8 @@ the same pull request.
 Open a pull request against `main` describing the problem, resulting behavior,
 and checks performed. Include operating system, runner version, and a minimal
 synthetic reproduction in bug reports. Explain report-schema or exit-code
-changes explicitly. CI must pass on Linux x86_64 and macOS arm64 before merging.
+changes explicitly. CI must pass on Linux x86_64 and macOS x86_64 before merging.
+A release must also pass on macOS arm64.
 
 Use [GitHub issues](https://github.com/givtaj/rusta-pitest/issues) for ordinary
 bugs and questions. Follow [SECURITY.md](SECURITY.md) for suspected

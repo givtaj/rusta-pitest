@@ -19,12 +19,18 @@ permissions:
 jobs:
   check:
     name: Rust and report checks (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.runner || matrix.os }}
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, macos-15]
+        # macOS 15 runs on an Intel Mac here: GitHub is short of Apple silicon
+        # Macs and drops a job that finds none within 15 minutes. release.yml
+        # still tests and builds every release on Apple silicon.
+        include:
+          - os: macos-15
+            runner: macos-15-intel
     env:
       CARGO_TERM_COLOR: always
       RUSTUP_TOOLCHAIN: stable

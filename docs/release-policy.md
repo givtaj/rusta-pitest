@@ -149,8 +149,9 @@ other external service.
 
 - Linux x86_64 built and tested on Ubuntu 24.04. Older glibc distributions,
   musl/Alpine, and other Linux architectures are unverified.
-- macOS arm64 built and tested on the selected GitHub runner. Intel macOS and
-  Windows are unverified. The macOS executable is unsigned and not notarized.
+- macOS arm64 built and tested on the selected GitHub runner. CI also tests the
+  source on an Intel Mac, but no archive is built for it. Windows is
+  unverified. The macOS executable is unsigned and not notarized.
 - The `Dockerfile` builds a container image from source for Linux x86_64 or
   arm64. CI builds and smoke-tests it on both architectures when a pull
   request changes its build files or examples. A maintainer may publish it
