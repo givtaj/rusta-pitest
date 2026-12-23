@@ -48,8 +48,8 @@ Every preset sends GET without session cookies or custom headers.
 | 8 | `roots-experiences-signed-out` | `/api/experiences?limit=1` | 401 |
 | 9 | `roots-calendar-signed-out` | `/api/experiences/calendar?month=2026-09` | 401 |
 
-The nine paths and statuses match the PostgreSQL API of the Roots release
-`roots/v0.1.0`, checked by reading its source.
+The nine paths and statuses match the API that the Roots release `roots/v0.1.0`
+serves on its default port 4301. This was checked by reading its source.
 
 The calendar query uses a fixed valid month for an anonymous-access check; it
 is not a request for a particular user's records. The documentation path has a
