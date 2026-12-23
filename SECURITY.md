@@ -26,6 +26,8 @@ target's data. This runner does not isolate or reset the target service.
 
 Saved request metadata omits URL credentials, query strings, fragments, and
 request bodies, but URL paths remain visible. Review reports before sharing.
+Builds newer than alpha.13 also print the path in the verdict line of a single
+request, so a secret inside a path reaches the terminal and CI logs.
 Command-line arguments and terminal output can also expose values to your local
 environment. Direct benchmark commands have no custom-header or session-cookie
 bindings. OpenAPI suites support runtime bearer/header API-key authentication.

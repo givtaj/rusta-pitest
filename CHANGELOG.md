@@ -12,6 +12,16 @@
   `could not create a temporary report`.
 - A `.gitattributes` file gives text files LF line endings in every checkout,
   including a Windows clone with `core.autocrlf` set.
+- The wizard offers **0 — Demo** first and makes it the default, so a first run
+  works without Roots or any other server. Choices 1 to 6 are unchanged.
+- A run that sends one request, the default for `get`, `post` and `target`,
+  prints its verdict first, before the measurements, as `demo` already does:
+  `PASS — GET /health returned 200 (expected 200)`. The line shows the method,
+  the URL path, the outcome and the expected status, never the host, a user
+  name or password, the query, the fragment or the body. A secret inside the
+  path, as in some webhook URLs, does show, in CI logs too. Runs with
+  `--requests` above 1 or `--duration-secs` print as before. The exit code, the
+  `Result:` line and the JSON report are unchanged.
 
 ## 0.1.0-alpha.13 — Headers, file secrets and run IDs
 
