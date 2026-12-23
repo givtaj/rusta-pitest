@@ -1,0 +1,50 @@
+name: Restart dropped Mac checks
+
+# GitHub drops a job that got no hosted Mac within 15 minutes. That blocks the
+# merge although no check failed, so this starts the dropped job again. The end
+# of the new try runs this workflow again, up to the tenth try.
+# GitHub always takes this file from main, never from a pull request.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  actions: write # list the run's jobs and start the dropped one again
+  contents: read # read the newest commit of main
+  pull-requests: read # list the open pull requests
+
+jobs:
+  restart:
+    name: Restart the Mac check if it never ran
+    # The run of a dropped job fails. If a person or a newer push cancels a
+    # waiting job, its run is cancelled too.
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 10
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Restart the job or say why not
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.event.workflow_run.id }}
+          COMMIT: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          api="repos/$GITHUB_REPOSITORY"
+          leave() { echo "Left alone: run $RUN, $1"; exit 0; }
+
+          # A dropped job is cancelled before its first step. This needs the
+          # fail-fast: false in ci.yml: without it, a failed Linux job would
+          # cancel a waiting Mac job, and that looks the same.
+          job=$(gh api "$api/actions/runs/$RUN/jobs" --jq '[.jobs[]
+            | select(any(.labels[]; startswith("macos")) and .conclusion == "cancelled" and .steps == [])][0].id // empty')
+          [ -n "$job" ] || leave "no Mac job was dropped"
+
+          # Checked last, because restarting the run of an older commit can cancel
+          # the run of a newer one.
+          newest=$(gh api "$api/commits/main" --jq .sha &&
+            gh api --paginate "$api/pulls?state=open&per_page=100" --jq '.[].head.sha')
+          grep -qx "$COMMIT" <<< "$newest" ||
+            leave "$COMMIT is not the newest commit of main or of an open pull request"
+
+          gh api --silent --method POST "$api/actions/jobs/$job/rerun"
+          echo "Restarted: Mac job $job of run $RUN"
