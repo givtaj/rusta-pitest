@@ -157,7 +157,7 @@ Releases up to alpha.12 accept whole numbers only.
 A plan that cannot run is refused before any request is sent, with a stable
 code, the field's place in the plan, and what it accepts. Values found in the
 plan are never repeated, because a plan can hold private literal query values;
-only authored IDs, which reports show anyway, are named.
+only the names that it gives are shown, such as an actor's or a header's.
 
 ```text
 Workload preflight failed: invalid_workload_structure: phases[0].rates.load: expected a number of arrivals per second from 0 to 2000 with at most 6 decimal places, such as 0.25 for one arrival every 4 seconds; found a negative number
@@ -203,10 +203,12 @@ secrets provide: when `NAME` is not set, `NAME_FILE` may name a file of at most
 64 KiB that holds the value, with trailing line breaks removed. Setting both
 fails with `environment_and_file_both_set`, and an unreadable file with
 `environment_file_unreadable`, before setup or measured traffic. When a private
-value is missing or malformed, the message names its place in the plan, never
-the variable or its content, as in
-`header_environment_missing: actors.alice.headers_env.Cookie`. Up to alpha.14
-it shows the code only. Cookie and CSRF values are supplied
+value is missing or malformed, the message names its place in the plan, as in
+`header_environment_missing: actors.alice.headers_env.Cookie`. When it makes the
+path, the query or all headers together invalid, the message names the request
+and the actor, as in `request_path_invalid: requests.read for actors.alice`. The
+variable and its content are never shown. Up to alpha.14 these messages hold
+only the code. Cookie and CSRF values are supplied
 separately for each actor. Transport/host overrides and case-insensitive header
 collisions are refused, including collisions with `content_type` or
 `idempotency_key_env`. There are at most 64 headers, 8192 bytes per value, and

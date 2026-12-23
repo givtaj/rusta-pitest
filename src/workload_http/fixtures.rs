@@ -166,6 +166,11 @@ fn valid_pointer(pointer: &str) -> bool {
     true
 }
 
+/// Add to an error code which fixture it is about, never what the fixture holds.
+fn at(name: &str, code: &str) -> String {
+    format!("{code}: actor.fixtures.{name}")
+}
+
 #[derive(Default)]
 pub(super) struct BoundFixtures(BTreeMap<String, BoundFixture>);
 
@@ -179,10 +184,9 @@ struct BoundFixture {
 impl BoundFixtures {
     pub(super) fn load(
         declarations: &BTreeMap<String, FixtureDecl>,
-        place: &str,
         execute: bool,
     ) -> Result<Self, String> {
-        Self::load_with(declarations, place, execute, |variable| {
+        Self::load_with(declarations, execute, |variable| {
             crate::secret::env_or_file(variable)
                 .map_err(|error| error.code("fixture_environment_missing_or_invalid"))
         })
@@ -190,7 +194,6 @@ impl BoundFixtures {
 
     fn load_with(
         declarations: &BTreeMap<String, FixtureDecl>,
-        place: &str,
         execute: bool,
         mut resolve: impl FnMut(&str) -> Result<String, String>,
     ) -> Result<Self, String> {
@@ -203,20 +206,19 @@ impl BoundFixtures {
             if !safe_id(name) {
                 return Err("fixture_name_invalid".into());
             }
-            validate_env_name(&declaration.env)?;
+            validate_env_name(&declaration.env).map_err(|code| at(name, &code))?;
             let (value, request_number) = if execute {
-                let place = |code: &str| format!("{code}: {place}.fixtures.{name}");
-                let input = resolve(&declaration.env).map_err(|code| place(&code))?;
+                let input = resolve(&declaration.env).map_err(|code| at(name, &code))?;
                 if input.len() > MAX_FIXTURE_VALUE_BYTES {
-                    return Err(place("fixture_value_exceeds_limit"));
+                    return Err(at(name, "fixture_value_exceeds_limit"));
                 }
                 remaining = remaining
                     .checked_sub(input.len())
-                    .ok_or_else(|| place("actor_fixture_bytes_exceed_limit"))?;
+                    .ok_or("actor_fixture_bytes_exceed_limit: actor.fixtures")?;
                 let value = parse_json_with_limit(input.as_bytes(), MAX_FIXTURE_VALUE_BYTES)
-                    .map_err(|_| place("fixture_json_invalid"))?;
+                    .map_err(|_| at(name, "fixture_json_invalid"))?;
                 if !declaration.kind.accepts(&value) {
-                    return Err(place("fixture_value_type_mismatch"));
+                    return Err(at(name, "fixture_value_type_mismatch"));
                 }
                 // Preserve the validated wire token rather than re-serializing a rounded float.
                 let request_number = (declaration.kind == FixtureKind::Number)
@@ -243,13 +245,13 @@ impl BoundFixtures {
     fn get(&self, reference: &FixtureRef) -> Result<&BoundFixture, String> {
         self.0
             .get(&reference.fixture)
-            .ok_or_else(|| "fixture_reference_unknown".into())
+            .ok_or_else(|| at(&reference.fixture, "fixture_reference_unknown"))
     }
 
     pub(super) fn scalar(&self, reference: &FixtureRef) -> Result<Option<Cow<'_, str>>, String> {
         let fixture = self.get(reference)?;
         if !fixture.kind.is_request_scalar() {
-            return Err("fixture_request_scalar_required".into());
+            return Err(at(&reference.fixture, "fixture_request_scalar_required"));
         }
         if let Some(number) = &fixture.request_number {
             return Ok(Some(Cow::Borrowed(number)));
@@ -272,17 +274,18 @@ impl BoundFixtures {
             .iter()
             .map(|assertion| {
                 let fixture = self.get(&assertion.reference)?;
+                let name = &assertion.reference.fixture;
                 if fixture.contains_non_integer_numbers {
-                    return Err("fixture_assertion_number_requires_integer".into());
+                    return Err(at(name, "fixture_assertion_number_requires_integer"));
                 }
                 if assertion.compare_as_set {
                     if fixture.kind != FixtureKind::Array {
-                        return Err("fixture_assertion_set_requires_array".into());
+                        return Err(at(name, "fixture_assertion_set_requires_array"));
                     }
                     if let Some(value) = &fixture.value
                         && scalar_set(value.as_array().expect("validated array fixture")).is_none()
                     {
-                        return Err("fixture_assertion_set_invalid".into());
+                        return Err(at(name, "fixture_assertion_set_invalid"));
                     }
                 }
                 Ok(PreparedAssertion {
@@ -367,7 +370,7 @@ mod tests {
         }))
         .unwrap();
         let declarations = BTreeMap::from([("value".into(), declaration)]);
-        BoundFixtures::load_with(&declarations, "actors.a", true, |_| Ok(value.into()))
+        BoundFixtures::load_with(&declarations, true, |_| Ok(value.into()))
     }
 
     fn fixture_ref() -> FixtureRef {
@@ -385,10 +388,8 @@ mod tests {
             "array": {"env": "RUSTA_FIXTURE_UNIT_SYNTHETIC", "type": "array"},
         }))
         .unwrap();
-        let fixtures = BoundFixtures::load_with(&declarations, "actors.a", false, |_| {
-            panic!("preview read env")
-        })
-        .unwrap();
+        let fixtures =
+            BoundFixtures::load_with(&declarations, false, |_| panic!("preview read env")).unwrap();
         assert!(fixtures.scalar(&fixture_ref()).unwrap().is_none());
         let array: FixtureRef = serde_json::from_value(json!({"fixture": "array"})).unwrap();
         assert!(fixtures.scalar(&array).is_err());
@@ -461,7 +462,7 @@ mod tests {
         );
         assert_eq!(
             malformed.err().unwrap(),
-            "fixture_json_invalid: actors.a.fixtures.value"
+            "fixture_json_invalid: actor.fixtures.value"
         );
     }
 
@@ -473,7 +474,7 @@ mod tests {
             load_fixture("string", &(literal.clone() + " "))
                 .err()
                 .unwrap(),
-            "fixture_value_exceeds_limit: actors.a.fixtures.value",
+            "fixture_value_exceeds_limit: actor.fixtures.value",
         );
         let declarations = (0..(MAX_ACTOR_FIXTURE_BYTES / MAX_FIXTURE_VALUE_BYTES + 1))
             .map(|i| {
@@ -487,13 +488,10 @@ mod tests {
             })
             .collect();
         assert_eq!(
-            BoundFixtures::load_with(&declarations, "actors.a", true, |_| Ok(literal.clone()))
+            BoundFixtures::load_with(&declarations, true, |_| Ok(literal.clone()))
                 .err()
-                .unwrap()
-                .split_once(':')
-                .unwrap()
-                .0,
-            "actor_fixture_bytes_exceed_limit",
+                .unwrap(),
+            "actor_fixture_bytes_exceed_limit: actor.fixtures",
         );
         let assert = assertion(json!({"pointer": "", "equals": {"fixture": "value"}}));
         let fixtures = load_fixture("array", "[]").unwrap();
@@ -539,7 +537,7 @@ mod tests {
                 }
                 assert_eq!(
                     fixture.assertions(config).err().unwrap(),
-                    "fixture_assertion_number_requires_integer",
+                    "fixture_assertion_number_requires_integer: actor.fixtures.value",
                 );
             }
         }

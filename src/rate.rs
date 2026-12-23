@@ -105,7 +105,10 @@ fn check_limits(
 }
 
 /// Replace engine codes a direct user cannot act on with what to change.
-fn explain(code: String) -> String {
+fn explain(error: String) -> String {
+    // The engine says which request of its plan it means. A direct run has only
+    // one, and no plan file to look it up in.
+    let code = error.split(": requests.").next().unwrap_or(&error);
     if code == "request_path_invalid" {
         "--rate does not accept this URL path (no empty segments, encoded slashes or \
          backslashes, encoded control characters such as %00, malformed % escapes, or more \
@@ -116,7 +119,7 @@ fn explain(code: String) -> String {
          values up to 4096 bytes, and 8192 bytes once encoded)"
             .into()
     } else {
-        code
+        code.into()
     }
 }
 
@@ -543,6 +546,11 @@ mod tests {
         assert_eq!(
             explain("timeout_must_be_positive".into()),
             "timeout_must_be_positive"
+        );
+        // The engine's names for the one request and its actors are left out.
+        assert_eq!(
+            explain("headers_exceed_limit: requests.direct for actors.a000".into()),
+            "headers_exceed_limit"
         );
     }
 
