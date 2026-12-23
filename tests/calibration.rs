@@ -14,7 +14,7 @@
 //! The three tests that require 99.9% of offers to start get up to three tries
 //! on GitHub's hosted Macs, and one try everywhere else (`retry_timing_misses`).
 //! Those Macs now and then lose or delay a short stretch of offers, as if the
-//! machine had paused: of the first 32 finished macOS jobs that ran all three,
+//! machine had paused: of the first 32 macOS jobs that ran all three,
 //! from 12 to 23 December 2026, 12 failed on them, and none of the first 30 on
 //! Linux. A pause can only make a run worse, so one clean run shows that
 //! rusta-pitest holds the rate. A version that is clearly too slow misses every
