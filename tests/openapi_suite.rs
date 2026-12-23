@@ -1383,6 +1383,82 @@ fn two_operation_contract() -> Value {
     spec
 }
 
+/// A preview says "ready" exactly when the same command with `--execute`
+/// starts, and otherwise holds the sentence that the execution ends with.
+#[test]
+fn a_preview_is_ready_only_when_the_same_run_would_start() {
+    const BASE: &str = "--base-url";
+    for (arguments, refusal) in [
+        (
+            &["--operation", "health"][..],
+            Some("execution requires an explicit --base-url"),
+        ),
+        (&[BASE], Some("execution requires at least one --operation")),
+        (
+            &[
+                BASE,
+                "--operation",
+                "health",
+                "--operation",
+                "other",
+                "--max-requests",
+                "1",
+            ],
+            Some("selected operations exceed --max-requests"),
+        ),
+        (
+            &[BASE, "--operation", "health", "--operation", "change"],
+            Some(
+                "preflight blocked 1 selected operation(s); no requests sent (use preview for reasons)",
+            ),
+        ),
+        (
+            &[
+                BASE,
+                "--operation",
+                "health",
+                "--operation",
+                "other",
+                "--max-requests",
+                "2",
+                "--rate-per-second",
+                "100",
+            ],
+            None,
+        ),
+    ] {
+        let directory = TempDir::new();
+        let mut spec = two_operation_contract();
+        spec["paths"]["/other"]["post"] = spec["paths"]["/other"]["get"].clone();
+        spec["paths"]["/other"]["post"]["operationId"] = json!("change");
+        let suite = directory.generate(&spec);
+        let server = Server::start(|_| Response::json(200, json!({"status":"ok"})));
+        let mut command = vec!["suite", "run", &suite];
+        for argument in arguments {
+            command.push(argument);
+            if *argument == BASE {
+                command.push(&server.url);
+            }
+        }
+        let preview = run(&directory.0, &command);
+        assert_exit(&preview, true);
+        let report: Value = serde_json::from_slice(&preview.stdout).unwrap();
+        assert_eq!(report["ready"], refusal.is_none(), "{arguments:?}");
+        assert_eq!(report["refusal"], json!(refusal), "{arguments:?}");
+        command.push("--execute");
+        let execution = run(&directory.0, &command);
+        assert_exit(&execution, refusal.is_none());
+        if let Some(text) = refusal {
+            assert_eq!(
+                String::from_utf8_lossy(&execution.stderr),
+                format!("Suite preflight failed: {text}\n")
+            );
+        }
+        let requests = if refusal.is_none() { 2 } else { 0 };
+        assert_eq!(server.finish().len(), requests, "{arguments:?}");
+    }
+}
+
 #[test]
 fn selected_request_budget_is_enforced_before_any_request() {
     let directory = TempDir::new();
