@@ -18,7 +18,7 @@ docker run --rm ghcr.io/givtaj/rusta-pitest:latest demo
 | --- | --- |
 | `main` | The development branch as of the last publication, which a maintainer starts by hand; it can be older than `latest` |
 | `sha-` and 12 characters | One published commit of `main`; it does not move |
-| a version, such as `0.1.0-alpha.13` | That release tag; it is never replaced |
+| a version, such as `0.1.0-alpha.14` | That release tag; it is never replaced |
 | `latest` | The newest published version |
 
 Release tags up to `v0.1.0-alpha.11` have no `Dockerfile`, so versions and
@@ -100,8 +100,8 @@ The wizard reads your answers from the terminal, so run it with `-it`:
 `docker run --rm -it rusta-pitest wizard`. Without `-it` it gets no input,
 prints `Cancelled.` and exits with code `0`.
 
-Wizard choice 0, the demo, works in a container as it is: its temporary server
-runs inside the container too.
+From alpha.14, wizard choice 0, the demo, works in a container as it is: its
+temporary server runs inside the container too.
 
 Wizard choices 1 and 2 aim at `127.0.0.1` without asking. Choices 5 and 6
 offer a `127.0.0.1` address as the default, and so do the `target` and
@@ -132,9 +132,9 @@ seconds.
 The stop timeout has to cover two things. The wait lasts at most the plan's
 `drain_timeout_ms`, or `--timeout-ms` for a `--rate` run, both 5 seconds by
 default; a capacity sweep waits its `timeout_ms` plus one second. Writing the
-report comes after the wait, and into a folder mounted from Docker Desktop it
-can take many seconds more ([limits](#limits)). Set a generous timeout such
-as 60 seconds; it costs nothing when the run ends sooner.
+report comes after the wait. Up to alpha.13 it can take many seconds more
+into a folder mounted from Docker Desktop ([limits](#limits)). Set a generous
+timeout such as 60 seconds; it costs nothing when the run ends sooner.
 
 Give the run a name and a stop timeout when you start it:
 
@@ -149,17 +149,19 @@ shows the name of a run that you did not name yourself.
 docker stop -t 60 check
 ```
 
-In Compose, set `stop_grace_period: 60s` on the service. SIGTERM, which
-`docker kill -s TERM` and `timeout` send by default, stops a run as Ctrl-C
-does, except that a run that ends at once exits with code `143`, not `130`.
-Other signals, such as SIGHUP, end any run at once without a report.
+In Compose, set `stop_grace_period: 60s` on the service.
+
+From alpha.14, SIGTERM stops a run as Ctrl-C does, except that a run that ends
+at once exits with code `143`, not `130`. `docker kill -s TERM` sends it, and so
+does `timeout` by default. Up to alpha.13, SIGTERM ends any run at once without
+a report. Other signals, such as SIGHUP, do that in every version.
 
 A run with `--output` that Docker kills, or that a signal ends before it
 writes its report, leaves a `.rusta-pitest-*.tmp` file next to where the
 report would have been. The file is empty or holds the start of a report; it
 is never a usable one. Delete it once no run is writing to that folder: a run
-in progress keeps such a file there until it finishes. Each name has a random
-part, so leftovers do not stop a later run from saving its report.
+in progress keeps such a file there until it finishes. From alpha.14, each name
+has a random part, so leftovers do not stop a later run from saving its report.
 
 ## Save reports and read your own files
 
@@ -408,10 +410,11 @@ ones, or pass an image with its digest to pin one.
   your machine through it. Latency and throughput measured this way include
   that overhead. For numbers you intend to compare or publish, run the native
   binary, or run the container on Linux next to the service.
-- Saving a report to a folder mounted from Docker Desktop is slow. In a test
-  for this page a report at the default evidence limits, about 3 MB, took
-  about 15 seconds to save there, and under a second inside the container.
-  The run has not hung: it prints its result only after the file is saved.
-  [A stop](#stop-a-run) has to allow for the save.
+- Up to alpha.13, saving a report to a folder mounted from Docker Desktop is
+  slow. In a test for this page a report at the default evidence limits, about
+  3 MB, took about 15 seconds to save there, and under a second inside the
+  container. The run has not hung: it prints its result only after the file is
+  saved. [A stop](#stop-a-run) has to allow for the save. From alpha.14 a report
+  is written in larger pieces; the time there has not been measured again.
 - Running an x86_64 image on an arm64 machine through emulation is slow enough
   to limit the load generator. Build the image on the machine that runs it.

@@ -105,6 +105,11 @@ before any request. Passing and failing runs must end standard error with a
 unknown `{name}` placeholder must exit `2` before any request and create no
 file.
 
+From alpha.14 onward, built and extracted binaries must print the verdict of a
+single `get` request as the first line of standard output. They must refuse a
+mistyped command with exit `2`, before any request, without repeating what was
+typed.
+
 The initial public alpha has 46 Rust tests. The Python suite includes four
 offline build-provenance regressions and notice-generation tests. The final
 published release records the observed counts; all discovered tests must pass.

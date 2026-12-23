@@ -294,6 +294,9 @@ def main():
             document, metrics = report("get", ["get", f"{origin}/ok?token=smoke-secret", "-n", "100", "-c", "4"], count=100)
             assert metrics["succeeded"] == 100
             assert "smoke-secret" not in json.dumps(document)
+            verdict = run(["get", f"{origin}/ok?token=smoke-secret"]).stdout.splitlines()[0]
+            assert verdict.startswith("PASS") and "GET /ok returned 200" in verdict, verdict
+            assert "smoke-secret" not in verdict
             _, metrics = report("post", ["post", f"{origin}/echo", "--json", '{"message":"alpha"}', "-n", "3", "-c", "2"], count=3)
             assert metrics["succeeded"] == 3
             posts = [json.loads(body) for method, path, body in requests if method == "POST" and path == "/echo"]
@@ -409,7 +412,11 @@ def main():
             result = run(file_arguments, expected=2,
                          environment={**file_environment, "RUSTA_SMOKE_API_KEY": "set-too"})
             assert "are both set; set only one" in result.stderr and "set-too" not in result.stderr
-            assert len(requests) == before, "NAME and NAME_FILE both set must fail before traffic"
+            for mistyped in (["rusta-smoke-typed"], ["--timeout-ms", "rusta-smoke-typed"],
+                             ["--cookie-env", "session=rusta_smoke_typed"]):
+                result = run(["get", f"{origin}/ok", *mistyped], expected=2)
+                assert "smoke" not in result.stdout + result.stderr, result.stderr
+            assert len(requests) == before, "a refused command must send no traffic"
 
             # Every run ends with a Result line on stderr naming the run ID
             # that the report and the {run_id} and {time} filenames carry.

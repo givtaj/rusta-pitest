@@ -1,37 +1,42 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-alpha.14 — Verdict first and clean stops
 
+- A run that sends one request, the default for `get`, `post` and `target`,
+  prints its verdict before the measurements, as `demo` already does:
+  `PASS — GET /health returned 200 (expected 200)`. For `get` and `post` it is
+  the first line; `target` prints its heading first. The line shows the method,
+  the URL path, the outcome and the expected status, never the host, a user
+  name or password, the query, the fragment or the body. A secret inside the
+  path, as in some webhook URLs, does show, in CI logs too. Runs with
+  `--requests` above 1 or `--duration-secs` print as before. The exit code, the
+  `Result:` line and the JSON report are unchanged.
+- Errors about a mistyped command never repeat the text that was typed, because
+  it can hold a secret. They name the option, show `[hidden]` in place of the
+  text and say what is wrong. Header and cookie errors count the uses of an
+  option, so `--cookie-env 1` is the first `--cookie-env`, and give no name or
+  variable. At most the name of a mistyped option or a number out of range is
+  shown. Exit codes are unchanged.
 - Workload, capacity and `--rate` runs stop on SIGTERM as they do on Ctrl-C:
   they drain the requests in flight, print their result and, with `--output`,
   save a report marked interrupted. `kill`, `timeout` and most process
   managers send SIGTERM, which used to end these runs at once with no report.
+- The wizard offers **0 — Demo** first and makes it the default, so a first run
+  works without Roots or any other server. Choices 1 to 6 are unchanged.
+- JSON reports are written through a buffer. They used to reach the file in
+  pieces of a few bytes, one system call each, which could make a large report
+  slow to save on a slow filesystem, such as a folder mounted from Docker
+  Desktop. The report is unchanged.
 - Temporary report files have a random part in their names. In a container the
   process ID repeats from run to run, so files left by killed runs could take
   every name a new run tried, and after 32 of them `--output` failed with
   `could not create a temporary report`.
 - A `.gitattributes` file gives text files LF line endings in every checkout,
   including a Windows clone with `core.autocrlf` set.
-- The wizard offers **0 — Demo** first and makes it the default, so a first run
-  works without Roots or any other server. Choices 1 to 6 are unchanged.
-- A run that sends one request, the default for `get`, `post` and `target`,
-  prints its verdict first, before the measurements, as `demo` already does:
-  `PASS — GET /health returned 200 (expected 200)`. The line shows the method,
-  the URL path, the outcome and the expected status, never the host, a user
-  name or password, the query, the fragment or the body. A secret inside the
-  path, as in some webhook URLs, does show, in CI logs too. Runs with
-  `--requests` above 1 or `--duration-secs` print as before. The exit code, the
-  `Result:` line and the JSON report are unchanged.
-- JSON reports are written through a buffer. They used to reach the file in
-  pieces of a few bytes, one system call each, which could make a large report
-  slow to save on a slow filesystem, such as a folder mounted from Docker
-  Desktop. The report is unchanged.
-- Errors about a mistyped command never repeat the text that was typed, because
-  it can hold a secret. They name the option, show `[hidden]` in place of the
-  text and say what is wrong. Header and cookie errors give the option's
-  position, such as `--cookie-env 1`, and not a name or a variable. At most the
-  name of a mistyped option or a number out of range is shown. Exit codes are
-  unchanged.
+- JSON reports keep their fields and schema versions.
+
+See the [alpha.14 release notes](docs/releases/v0.1.0-alpha.14.md) for the
+upgrade notes and a loopback walkthrough of the verdict and a clean stop.
 
 ## 0.1.0-alpha.13 — Headers, file secrets and run IDs
 
