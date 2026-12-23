@@ -8,6 +8,7 @@ use crate::{
 };
 
 pub enum Request {
+    Demo,
     Http(Method, Options, Option<String>),
     Profile(crate::profile::ProfileOptions),
 }
@@ -41,6 +42,10 @@ fn configure(out: &mut impl Write) -> Result<Request, PromptError> {
         "Press Enter to accept a default, or type q to quit at any prompt.\n"
     )?;
     writeln!(out, "Choose a request:")?;
+    writeln!(
+        out,
+        "  0) Demo — try one check against a temporary server on this computer"
+    )?;
     writeln!(out, "  1) Roots greeting — GET /api/hello")?;
     writeln!(out, "  2) Roots database health — GET /api/health")?;
     writeln!(out, "  3) Custom GET")?;
@@ -50,10 +55,15 @@ fn configure(out: &mut impl Write) -> Result<Request, PromptError> {
         out,
         "  6) SleepAPI benchmark profile — all four waiting endpoints"
     )?;
-    let target = ask(out, "Request", Some("1"), |input| match input {
-        "1" | "2" | "3" | "4" | "5" | "6" => Ok(input.to_owned()),
-        _ => Err("Choose 1, 2, 3, 4, 5, or 6.".into()),
+    let target = ask(out, "Request", Some("0"), |input| match input {
+        "0" | "1" | "2" | "3" | "4" | "5" | "6" => Ok(input.to_owned()),
+        _ => Err("Choose 0, 1, 2, 3, 4, 5, or 6.".into()),
     })?;
+
+    if target == "0" {
+        writeln!(out, "\nRunning…\n")?;
+        return Ok(Request::Demo);
+    }
 
     if target == "6" {
         return configure_sleepapi(out);

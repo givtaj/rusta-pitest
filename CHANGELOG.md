@@ -12,6 +12,8 @@
   `could not create a temporary report`.
 - A `.gitattributes` file gives text files LF line endings in every checkout,
   including a Windows clone with `core.autocrlf` set.
+- The wizard offers **0 — Demo** first and makes it the default, so a first run
+  works without Roots or any other server. Choices 1 to 6 are unchanged.
 - A run that sends one request, the default for `get`, `post` and `target`,
   prints its verdict first, before the measurements, as `demo` already does:
   `PASS — GET /health returned 200 (expected 200)`. The line shows the method,
