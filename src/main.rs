@@ -169,12 +169,21 @@ async fn run(cli: Cli, out: &mut impl Write) -> io::Result<ExitCode> {
         let result = rate::run(method, options, json, headers, &stamp.id).await;
         return finish_rate(result, file, out, &stamp);
     }
-    finish_request(
-        bench::run(method, options, json, headers).await,
-        file,
-        out,
-        &stamp,
-    )
+    // A single request is a check: print its verdict before the measurements,
+    // as the demo does. The line shows only the URL's path.
+    let single_check =
+        (options.run.requests == 1 && options.run.duration_secs.is_none()).then(|| {
+            (
+                method.clone(),
+                options.url.path().to_owned(),
+                options.run.expect_status,
+            )
+        });
+    let result = bench::run(method, options, json, headers).await;
+    if let (Ok(report), Some((method, path, expected))) = (&result, single_check) {
+        report.print_verdict(out, &method, &path, expected)?;
+    }
+    finish_request(result, file, out, &stamp)
 }
 
 async fn run_demo(
