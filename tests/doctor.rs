@@ -22,21 +22,13 @@ impl TempDir {
         Self(path)
     }
 
-    /// Every path below the folder, sorted.
     fn files(&self) -> Vec<String> {
-        fn walk(folder: &Path, root: &Path, found: &mut Vec<String>) {
-            for entry in fs::read_dir(folder).unwrap() {
-                let path = entry.unwrap().path();
-                found.push(path.strip_prefix(root).unwrap().display().to_string());
-                if path.is_dir() {
-                    walk(&path, root, found);
-                }
-            }
-        }
-        let mut found = Vec::new();
-        walk(&self.0, &self.0, &mut found);
-        found.sort();
-        found
+        let mut names = fs::read_dir(&self.0)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect::<Vec<_>>();
+        names.sort();
+        names
     }
 }
 
@@ -112,9 +104,9 @@ fn closed_port() -> String {
 #[test]
 fn a_sound_setup_passes_with_one_get_and_no_file_written() {
     let directory = TempDir::new();
-    fs::create_dir(directory.0.join("reports")).unwrap();
+    let reports = directory.0.join("reports");
+    fs::create_dir(&reports).unwrap();
     fs::write(directory.0.join("cookie.txt"), "cookie-secret\n").unwrap();
-    let before = directory.files();
     let (origin, worker) =
         serve("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
     let url = format!("{origin}/orders?key=query-secret");
@@ -144,7 +136,8 @@ fn a_sound_setup_passes_with_one_get_and_no_file_written() {
         ]
     );
     assert!(output.stderr.is_empty(), "{output:?}");
-    assert_eq!(directory.files(), before);
+    assert_eq!(directory.files(), ["cookie.txt", "reports"]);
+    assert_eq!(fs::read_dir(reports).unwrap().count(), 0);
     // The request is the URL alone: no credential leaves for a setup check.
     assert_eq!(requests.len(), 1, "{requests:?}");
     assert!(requests[0].starts_with("get /orders?key=query-secret http/1.1\n"));
