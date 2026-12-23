@@ -146,8 +146,11 @@ API_URL='http://127.0.0.1:8000/health'
 From the source checkout, use
 `cargo run --locked -- get "$API_URL" --expect-status 200` with the same URL.
 
-The CLI exits with code `0` when the response matches. To try a check with a
-temporary server, follow the local example below.
+For a single request, builds newer than alpha.13 print the verdict first, such
+as `PASS — GET /health returned 200 (expected 200)`, followed by the
+measurements. Alpha.13 starts with the measurements. The CLI exits with code `0` when the
+response matches. To try a check with a temporary server, follow the local
+example below.
 
 ### APIs that need a token or a session cookie
 
@@ -259,13 +262,15 @@ From this repository, open the wizard:
 cargo run --release
 ```
 
-Choose **1 — Roots greeting**, **2 — Roots database health**, **3 — Custom GET**,
+Choose **0 — Demo** (the default; it needs nothing else running),
+**1 — Roots greeting**, **2 — Roots database health**, **3 — Custom GET**,
 **4 — Custom POST**, **5 — Roots catalogue**, or **6 — SleepAPI benchmark profile**.
 The Roots catalogue lets you select a target by number (1–9) or ID, then choose
 its base origin. Custom requests ask for a URL and optional one-line JSON body.
 The SleepAPI profile compares all four waiting endpoints with the same scenario.
-Every path then offers one request or a benchmark by request count or duration,
-followed by timeout, expected status and a final review.
+The demo runs at once. Choices 1 to 6 then offer one request or a benchmark by
+request count or duration, followed by timeout, expected status and a final
+review.
 
 In alpha.10, the final review omits URL credentials, the query
 string, and the fragment. It shows the byte count of a supplied JSON body.

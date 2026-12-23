@@ -325,6 +325,10 @@ fn timed_get_keeps_concurrency_and_finishes_bodies_started_before_the_deadline()
     ]);
     let elapsed = started.elapsed();
     let requests = server.finish();
+    assert!(
+        String::from_utf8_lossy(&output.stdout)
+            .starts_with("Mode: HTTP/1.1, duration, closed loop\n")
+    );
     assert_report(
         &output,
         0,
@@ -447,6 +451,10 @@ fn timeout_while_reading_the_response_body_is_a_failed_attempt() {
     });
     let output = run(&["get", &server.url, "--timeout-ms", "100"]);
     let requests = server.finish();
+    assert!(
+        String::from_utf8_lossy(&output.stdout)
+            .starts_with("FAIL — GET / timed out (expected 2xx)\n")
+    );
     assert_report(
         &output,
         1,
@@ -471,6 +479,10 @@ fn truncated_response_body_is_a_transport_error_without_a_completed_status() {
     });
     let output = run(&["get", &server.url]);
     let requests = server.finish();
+    assert!(
+        String::from_utf8_lossy(&output.stdout)
+            .starts_with("FAIL — GET / failed with a transport error (expected 2xx)\n")
+    );
     assert_report(
         &output,
         1,
@@ -1178,6 +1190,22 @@ fn wizard_catalogue_cancellation_and_eof_never_connect() {
             listener.accept().unwrap_err().kind(),
             std::io::ErrorKind::WouldBlock,
             "unconfirmed catalogue selection must not open a connection"
+        );
+    }
+}
+
+#[test]
+fn wizard_offers_the_demo_first_and_defaults_to_it() {
+    for input in ["0\n", "\n"] {
+        let output = run_with_input(&["wizard"], input);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let demo = stdout.find("0) Demo").expect("demo is offered");
+        let roots = stdout.find("1) Roots greeting").expect("roots is offered");
+        assert!(demo < roots, "demo must be listed before the Roots presets");
+        assert_report(
+            &output,
+            0,
+            &["Succeeded: 1", "Unexpected status: 0", "Latency samples: 1"],
         );
     }
 }
