@@ -12,6 +12,8 @@
   `could not create a temporary report`.
 - A `.gitattributes` file gives text files LF line endings in every checkout,
   including a Windows clone with `core.autocrlf` set.
+- The wizard offers **0 — Demo** first and makes it the default, so a first run
+  works without Roots or any other server. Choices 1 to 6 are unchanged.
 
 ## 0.1.0-alpha.13 — Headers, file secrets and run IDs
 

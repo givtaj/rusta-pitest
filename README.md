@@ -259,13 +259,15 @@ From this repository, open the wizard:
 cargo run --release
 ```
 
-Choose **1 — Roots greeting**, **2 — Roots database health**, **3 — Custom GET**,
+Choose **0 — Demo** (the default; it needs nothing else running),
+**1 — Roots greeting**, **2 — Roots database health**, **3 — Custom GET**,
 **4 — Custom POST**, **5 — Roots catalogue**, or **6 — SleepAPI benchmark profile**.
 The Roots catalogue lets you select a target by number (1–9) or ID, then choose
 its base origin. Custom requests ask for a URL and optional one-line JSON body.
 The SleepAPI profile compares all four waiting endpoints with the same scenario.
-Every path then offers one request or a benchmark by request count or duration,
-followed by timeout, expected status and a final review.
+The demo runs at once. Choices 1 to 6 then offer one request or a benchmark by
+request count or duration, followed by timeout, expected status and a final
+review.
 
 In alpha.10, the final review omits URL credentials, the query
 string, and the fragment. It shows the byte count of a supplied JSON body.

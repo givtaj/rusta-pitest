@@ -100,6 +100,9 @@ The wizard reads your answers from the terminal, so run it with `-it`:
 `docker run --rm -it rusta-pitest wizard`. Without `-it` it gets no input,
 prints `Cancelled.` and exits with code `0`.
 
+Wizard choice 0, the demo, works in a container as it is: its temporary server
+runs inside the container too.
+
 Wizard choices 1 and 2 aim at `127.0.0.1` without asking. Choices 5 and 6
 offer a `127.0.0.1` address as the default, and so do the `target` and
 `profile sleepapi` commands. In a container that address is the container
