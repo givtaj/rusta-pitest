@@ -138,7 +138,9 @@ pub struct ReportFile {
 }
 
 impl ReportFile {
-    pub fn prepare(destination: &Path) -> io::Result<Self> {
+    /// The folder that a new report goes into. An error says why the
+    /// destination cannot take one. Creates nothing.
+    pub fn folder(destination: &Path) -> io::Result<&Path> {
         // Path components normalize a trailing slash or dot away, but the OS
         // still treats those spellings as directories when publishing a file.
         let spelling = destination.as_os_str().to_string_lossy();
@@ -162,7 +164,15 @@ impl ReportFile {
             Err(error) if error.kind() == io::ErrorKind::NotFound => (),
             Err(error) => return Err(error),
         }
-        let parent = destination.parent().unwrap_or_else(|| Path::new("."));
+        // A bare file name has an empty parent: the current folder.
+        Ok(destination
+            .parent()
+            .filter(|folder| !folder.as_os_str().is_empty())
+            .unwrap_or(Path::new(".")))
+    }
+
+    pub fn prepare(destination: &Path) -> io::Result<Self> {
+        let parent = Self::folder(destination)?;
         for _ in 0..32 {
             // The process ID repeats from run to run in a container, so a
             // random part keeps a killed run's leftover from taking this name.

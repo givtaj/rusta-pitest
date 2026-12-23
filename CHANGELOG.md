@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- `doctor` says what is wrong with a setup before a first run, one line per
+  problem with what to do about it. It checks that the HTTP client starts, that
+  `--output` names a new file in a writable folder, that every header and cookie
+  option can be read, and that a URL answers one GET, sent without those headers
+  and cookies. It names the cause of a failed connection, which a run only
+  counts as a transport error. It writes no file and shows no header or cookie
+  value and no more of the URL than its scheme, host and port. It exits `1` when
+  a check fails and `0` when none does.
+  See [Find what is wrong with your setup](README.md#find-what-is-wrong-with-your-setup).
 - Workload, capacity and `--rate` runs stop on SIGTERM as they do on Ctrl-C:
   they drain the requests in flight, print their result and, with `--output`,
   save a report marked interrupted. `kill`, `timeout` and most process

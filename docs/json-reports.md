@@ -121,6 +121,9 @@ hard link in the same directory; the destination filesystem must support hard
 links. A failure during final writing/publication exits `1` and leaves existing
 files intact; the terminal report remains available.
 
+`doctor --output FILE` checks the name and the folder's permissions without
+creating a file, and saves no JSON. It does not check free space or hard links.
+
 When you use `--output`, piping stdout to `head` still saves the full report.
 The runner finishes the requested operations and returns their usual pass/fail
 status even if the pipe reader exits early.

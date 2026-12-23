@@ -5,6 +5,7 @@ mod cli;
 mod contract;
 mod cookie;
 mod demo;
+mod doctor;
 mod headers;
 mod model;
 mod openapi;
@@ -69,6 +70,9 @@ async fn run(cli: Cli, out: &mut impl Write) -> io::Result<ExitCode> {
     let (method, options, json) = match cli.command {
         Some(Command::Demo { expect_status }) => {
             return run_demo(expect_status, destination, out, &stamp).await;
+        }
+        Some(Command::Doctor(options)) => {
+            return doctor::run(options, destination, out).await;
         }
         Some(Command::Openapi {
             command:
