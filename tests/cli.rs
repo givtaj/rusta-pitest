@@ -325,6 +325,10 @@ fn timed_get_keeps_concurrency_and_finishes_bodies_started_before_the_deadline()
     ]);
     let elapsed = started.elapsed();
     let requests = server.finish();
+    assert!(
+        String::from_utf8_lossy(&output.stdout)
+            .starts_with("Mode: HTTP/1.1, duration, closed loop\n")
+    );
     assert_report(
         &output,
         0,

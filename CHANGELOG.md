@@ -17,10 +17,11 @@
 - A run that sends one request, the default for `get`, `post` and `target`,
   prints its verdict first, before the measurements, as `demo` already does:
   `PASS — GET /health returned 200 (expected 200)`. The line shows the method,
-  the URL path, the outcome and the expected status, never the host,
-  credentials, query, fragment or body. Runs with `--requests` above 1 or
-  `--duration-secs` print as before. The exit code, the `Result:` line and the
-  JSON report are unchanged.
+  the URL path, the outcome and the expected status, never the host, a user
+  name or password, the query, the fragment or the body. A secret inside the
+  path, as in some webhook URLs, does show, in CI logs too. Runs with
+  `--requests` above 1 or `--duration-secs` print as before. The exit code, the
+  `Result:` line and the JSON report are unchanged.
 
 ## 0.1.0-alpha.13 — Headers, file secrets and run IDs
 
