@@ -149,18 +149,17 @@ shows the name of a run that you did not name yourself.
 docker stop -t 60 check
 ```
 
-In Compose, set `stop_grace_period: 60s` on the service. Signals other than an
-interrupt end a run at once without a report. That includes SIGTERM, which
-`docker kill -s TERM` and `timeout` send by default; use `docker kill -s INT`
-or `timeout -s INT`.
+In Compose, set `stop_grace_period: 60s` on the service. SIGTERM, which
+`docker kill -s TERM` and `timeout` send by default, stops a run as Ctrl-C
+does, except that a run that ends at once exits with code `143`, not `130`.
+Other signals, such as SIGHUP, end any run at once without a report.
 
 A run with `--output` that Docker kills, or that a signal ends before it
 writes its report, leaves a `.rusta-pitest-*.tmp` file next to where the
 report would have been. The file is empty or holds the start of a report; it
 is never a usable one. Delete it once no run is writing to that folder: a run
-in progress keeps such a file there until it finishes. In a container these
-names nearly always repeat from run to run, so once 32 of them have piled up
-in a folder, `--output` fails with `could not create a temporary report`.
+in progress keeps such a file there until it finishes. Each name has a random
+part, so leftovers do not stop a later run from saving its report.
 
 ## Save reports and read your own files
 

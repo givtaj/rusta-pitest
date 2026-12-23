@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Workload, capacity and `--rate` runs stop on SIGTERM as they do on Ctrl-C:
+  they drain the requests in flight, print their result and, with `--output`,
+  save a report marked interrupted. `kill`, `timeout` and most process
+  managers send SIGTERM, which used to end these runs at once with no report.
+- Temporary report files have a random part in their names. In a container the
+  process ID repeats from run to run, so files left by killed runs could take
+  every name a new run tried, and after 32 of them `--output` failed with
+  `could not create a temporary report`.
+- A `.gitattributes` file gives text files LF line endings in every checkout,
+  including a Windows clone with `core.autocrlf` set.
 - The wizard offers **0 — Demo** first and makes it the default, so a first run
   works without Roots or any other server. Choices 1 to 6 are unchanged.
 

@@ -676,7 +676,7 @@ pub async fn run(options: CapacityOptions) -> Result<Value, String> {
         plan: &plan,
         client: workload_http::client(plan.timeout_ms)?,
         request: Arc::new(request),
-        interrupt: Box::pin(tokio::signal::ctrl_c()),
+        interrupt: workload::stop_signal(),
         interrupted: false,
     };
     let warmup = runner

@@ -1,8 +1,8 @@
 use std::{
     fs::{self, File, OpenOptions},
+    hash::{BuildHasher, Hasher, RandomState},
     io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
 };
 
 use serde_json::{Value, json};
@@ -162,13 +162,16 @@ impl ReportFile {
             Err(error) if error.kind() == io::ErrorKind::NotFound => (),
             Err(error) => return Err(error),
         }
-        static NEXT_FILE: AtomicU64 = AtomicU64::new(0);
         let parent = destination.parent().unwrap_or_else(|| Path::new("."));
         for _ in 0..32 {
+            // The process ID repeats from run to run in a container, so a
+            // random part keeps a killed run's leftover from taking this name.
+            // std seeds RandomState from the system's random source, and each
+            // new one has different keys.
+            let random = RandomState::new().build_hasher().finish();
             let temporary = parent.join(format!(
-                ".rusta-pitest-{}-{}.tmp",
-                std::process::id(),
-                NEXT_FILE.fetch_add(1, Ordering::Relaxed)
+                ".rusta-pitest-{}-{random:016x}.tmp",
+                std::process::id()
             ));
             match OpenOptions::new()
                 .write(true)
@@ -463,5 +466,25 @@ mod tests {
         ] {
             assert_eq!(result_label(&report), label);
         }
+    }
+
+    /// In a container the process ID repeats from run to run, and a run that
+    /// is killed leaves its temporary report behind.
+    #[test]
+    fn leftovers_from_an_earlier_process_with_the_same_id_do_not_block_a_report() {
+        let pid = std::process::id();
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("output-unit-fixtures")
+            .join(pid.to_string());
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        for n in 0..32 {
+            fs::write(dir.join(format!(".rusta-pitest-{pid}-{n}.tmp")), "").unwrap();
+        }
+        let report = ReportFile::prepare(&dir.join("report.json"));
+        assert!(report.is_ok(), "{:?}", report.err());
+        drop(report);
+        fs::remove_dir_all(&dir).unwrap();
     }
 }
