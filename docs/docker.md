@@ -11,7 +11,7 @@ Container Registry with the
 needs no build and no GitHub account.
 
 ```sh
-docker run --rm ghcr.io/givtaj/rusta-pitest:main demo
+docker run --rm ghcr.io/givtaj/rusta-pitest:latest demo
 ```
 
 | Tag | What it is |
@@ -31,8 +31,8 @@ The rest of this page writes `rusta-pitest` for the image. Either put the full
 name in its place, or give the image that short name once:
 
 ```sh
-docker pull ghcr.io/givtaj/rusta-pitest:main
-docker tag ghcr.io/givtaj/rusta-pitest:main rusta-pitest
+docker pull ghcr.io/givtaj/rusta-pitest:latest
+docker tag ghcr.io/givtaj/rusta-pitest:latest rusta-pitest
 ```
 
 ## Run the demo
@@ -100,8 +100,8 @@ The wizard reads your answers from the terminal, so run it with `-it`:
 `docker run --rm -it rusta-pitest wizard`. Without `-it` it gets no input,
 prints `Cancelled.` and exits with code `0`.
 
-Wizard choice 0, the demo, works in a container as it is: its temporary server
-runs inside the container too.
+Builds newer than alpha.13 add wizard choice 0, the demo. It works in a
+container as it is: its temporary server runs inside the container too.
 
 Wizard choices 1 and 2 aim at `127.0.0.1` without asking. Choices 5 and 6
 offer a `127.0.0.1` address as the default, and so do the `target` and
@@ -149,17 +149,24 @@ shows the name of a run that you did not name yourself.
 docker stop -t 60 check
 ```
 
-In Compose, set `stop_grace_period: 60s` on the service. SIGTERM, which
-`docker kill -s TERM` and `timeout` send by default, stops a run as Ctrl-C
-does, except that a run that ends at once exits with code `143`, not `130`.
-Other signals, such as SIGHUP, end any run at once without a report.
+In Compose, set `stop_grace_period: 60s` on the service.
+
+In alpha.13 and earlier, every signal other than an interrupt ends a run at
+once without a report. That includes SIGTERM, which `docker kill -s TERM` and
+`timeout` send by default; use `docker kill -s INT` or `timeout -s INT`. In
+newer builds, SIGTERM stops a run as Ctrl-C does, except that a run that ends
+at once exits with code `143`, not `130`. Other signals, such as SIGHUP, still
+end any run at once without a report.
 
 A run with `--output` that Docker kills, or that a signal ends before it
 writes its report, leaves a `.rusta-pitest-*.tmp` file next to where the
 report would have been. The file is empty or holds the start of a report; it
 is never a usable one. Delete it once no run is writing to that folder: a run
-in progress keeps such a file there until it finishes. Each name has a random
-part, so leftovers do not stop a later run from saving its report.
+in progress keeps such a file there until it finishes. In alpha.13 and earlier,
+these names nearly always repeat from run to run in a container, so once 32 of
+them have piled up in a folder, `--output` fails with
+`could not create a temporary report`. In newer builds each name has a random
+part, and leftovers do not stop a later run from saving its report.
 
 ## Save reports and read your own files
 
@@ -217,7 +224,7 @@ services:
       retries: 15
 
   check:
-    image: ghcr.io/givtaj/rusta-pitest:main
+    image: ghcr.io/givtaj/rusta-pitest:latest
     command: ["get", "http://api:8000/health", "--expect-status", "200"]
     depends_on:
       api:
@@ -235,7 +242,7 @@ give the `check` service `stop_grace_period: 60s`, so that
 This setup keeps the check as one container that stays listed after it exits,
 reruns the same command, keeps every report in a named volume and reads a
 credential from a Compose secret instead of an environment variable. It needs
-`0.1.0-alpha.13` or later, or `main`.
+`0.1.0-alpha.13` or later.
 
 ```yaml
 services:
@@ -247,7 +254,7 @@ services:
       retries: 15
 
   check:
-    image: ghcr.io/givtaj/rusta-pitest:main
+    image: ghcr.io/givtaj/rusta-pitest:latest
     command:
       - workload
       - run
