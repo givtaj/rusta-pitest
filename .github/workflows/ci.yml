@@ -1,32 +1,23 @@
 name: CI
 
-# Branch pushes are covered by their pull request; running both doubled every
-# macOS job. main still runs on push so merges and the cache stay current.
+# A measurement, not a check: this branch is never merged. It asks why a
+# timing test now and then loses a short stretch of requests on these Macs.
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
-
-# A newer push to the same pull request makes the older run worthless.
-concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
-  check:
-    name: Rust and report checks (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+  measure:
+    name: Measure late starts (Mac ${{ matrix.mac }})
+    runs-on: macos-15
+    timeout-minutes: 12
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15]
+        mac: [1, 2]
     env:
-      CARGO_TERM_COLOR: always
       RUSTUP_TOOLCHAIN: stable
     steps:
       - name: Check out repository
@@ -34,42 +25,21 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install stable Rust components
-        run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy --component rust-docs
+      - name: Install stable Rust
+        run: rustup toolchain install stable --profile minimal
 
-      # Caches dependencies and ~/.cargo/bin (cargo-audit) only. The crate itself
-      # is always rebuilt, so the revision embedded by build.rs stays exact.
-      # Only main saves, so pull requests read a cache they cannot poison.
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Build the program and the timing tests
+        run: cargo test --locked --no-run --test calibration
 
-      - name: Check Rust formatting
-        run: cargo fmt --check
-
-      - name: Check Rust lints
-        run: cargo clippy --locked --all-targets -- -D warnings
-
-      - name: Run Rust tests
-        run: cargo test --locked
-
-      - name: Run report regression tests
-        run: python3 -m unittest discover -s tests -p 'test_*.py'
-
-      - name: Audit locked dependencies
-        if: matrix.os == 'ubuntu-24.04'
+      - name: Show how this job was started
         run: |
-          cargo install cargo-audit --version 0.22.2 --locked
-          cargo audit --deny warnings
+          set +e
+          sw_vers; sysctl hw.ncpu hw.memsize; sysctl kern.timer | head -40
+          p=$$; while [ "$p" -gt 1 ]; do ps -o pid=,ppid=,pri=,nice=,comm= -p "$p"; last=$p; p=$(ps -o ppid= -p "$p" | tr -d ' '); done
+          sudo -n launchctl procinfo "$last" 2>/dev/null | grep -iE 'path|role|type|timer|properties|priority|domain' | head -30 || true
 
-      - name: Build release binary
-        run: cargo build --locked --release
-
-      - name: Generate and verify third-party notices
+      - name: Measure
         run: |
-          python3 scripts/generate-notices.py --output-dir target/notices
-          python3 scripts/generate-notices.py --output-dir target/notices --check --offline
-
-      - name: Smoke-test release binary
-        run: python3 scripts/release-smoke.py target/release/rusta-pitest --expected-revision "$GITHUB_SHA" --require-clean
+          binary=$(cargo test --locked --no-run --test calibration --message-format=json 2>/dev/null | jq -r 'select(.reason=="compiler-artifact" and .target.name=="calibration" and .executable) | .executable')
+          echo "$binary"
+          python3 -u .github/measure.py "$binary" 270 now,app sleep,spin,test
