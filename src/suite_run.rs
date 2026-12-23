@@ -93,6 +93,22 @@ pub async fn run(options: RunOptions) -> Result<Value, String> {
         validate_base(base)?;
     }
     let selected = selection(&suite, &options.operations)?;
+    // Why the whole run would not start, whatever its cases say. An execution
+    // ends with this sentence and a preview reports it.
+    let refusal = if options.base_url.is_none() {
+        Some("execution requires an explicit --base-url")
+    } else if options.operations.is_empty() {
+        Some("execution requires at least one --operation")
+    } else if selected.len() > options.max_requests as usize {
+        Some("selected operations exceed --max-requests")
+    } else {
+        None
+    };
+    if options.execute
+        && let Some(refusal) = refusal
+    {
+        return Err(refusal.into());
+    }
     let client = Client::builder()
         .http1_only()
         .no_proxy()
@@ -125,25 +141,10 @@ pub async fn run(options: RunOptions) -> Result<Value, String> {
             }
         }
     }
-    // Why the run would not start: an execution ends with this sentence, and a
-    // preview reports it.
-    let refusal = if options.base_url.is_none() {
-        Some("execution requires an explicit --base-url".to_owned())
-    } else if options.operations.is_empty() {
-        Some("execution requires at least one --operation".to_owned())
-    } else if selected.len() > options.max_requests as usize {
-        Some("selected operations exceed --max-requests".to_owned())
-    } else if blocked != 0 {
-        Some(format!(
+    if options.execute && blocked != 0 {
+        return Err(format!(
             "preflight blocked {blocked} selected operation(s); no requests sent (use preview for reasons)"
-        ))
-    } else {
-        None
-    };
-    if options.execute
-        && let Some(refusal) = refusal
-    {
-        return Err(refusal);
+        ));
     }
     let mut passed = 0;
     let mut failed = 0;
@@ -175,7 +176,7 @@ pub async fn run(options: RunOptions) -> Result<Value, String> {
         "mode": if options.execute { "execute" } else { "preview" },
         "executed": options.execute,
         "passed": options.execute.then_some(failed == 0 && passed > 0),
-        "ready": refusal.is_none(),
+        "ready": refusal.is_none() && blocked == 0,
         "refusal": refusal,
         "suite_digest": digest,
         "contract_digest": contract_digest,

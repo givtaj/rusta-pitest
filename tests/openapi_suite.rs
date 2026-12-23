@@ -1383,17 +1383,20 @@ fn two_operation_contract() -> Value {
     spec
 }
 
-/// A preview says "ready" exactly when the same command with `--execute`
-/// starts, and otherwise holds the sentence that the execution ends with.
+/// A preview says "ready" only when the same command with `--execute` starts,
+/// and says what the whole run lacks in the execution's own words.
 #[test]
 fn a_preview_is_ready_only_when_the_same_run_would_start() {
     const BASE: &str = "--base-url";
     for (arguments, refusal) in [
         (
-            &["--operation", "health"][..],
+            &[BASE][..],
+            Some("execution requires at least one --operation"),
+        ),
+        (
+            &["--operation", "health"],
             Some("execution requires an explicit --base-url"),
         ),
-        (&[BASE], Some("execution requires at least one --operation")),
         (
             &[
                 BASE,
@@ -1405,12 +1408,6 @@ fn a_preview_is_ready_only_when_the_same_run_would_start() {
                 "1",
             ],
             Some("selected operations exceed --max-requests"),
-        ),
-        (
-            &[BASE, "--operation", "health", "--operation", "change"],
-            Some(
-                "preflight blocked 1 selected operation(s); no requests sent (use preview for reasons)",
-            ),
         ),
         (
             &[
@@ -1428,10 +1425,7 @@ fn a_preview_is_ready_only_when_the_same_run_would_start() {
         ),
     ] {
         let directory = TempDir::new();
-        let mut spec = two_operation_contract();
-        spec["paths"]["/other"]["post"] = spec["paths"]["/other"]["get"].clone();
-        spec["paths"]["/other"]["post"]["operationId"] = json!("change");
-        let suite = directory.generate(&spec);
+        let suite = directory.generate(&two_operation_contract());
         let server = Server::start(|_| Response::json(200, json!({"status":"ok"})));
         let mut command = vec!["suite", "run", &suite];
         for argument in arguments {

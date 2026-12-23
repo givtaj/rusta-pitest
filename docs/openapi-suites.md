@@ -75,12 +75,13 @@ environment variable values. It shows per-case reasons such as missing target,
 fixture, authentication binding, or unsupported semantics. Preview success means
 the plan was produced; its report has `passed: null`, not an execution pass.
 
-`ready: true` means that the same command with `--execute` would start, as far
-as a preview can tell: it reads no credentials, so a variable that is not set
-still stops the run. With `ready: false`, `refusal` holds the sentence that the
-execution would end with, and each blocked case lists its own `reasons`. Up to
-alpha.14 there is no `refusal`, and `ready` is also `true` without an
-`--operation` or with more of them than `--max-requests`.
+`ready: true` means that the same command would start with `--execute` and a new
+`--output` name, as far as a preview can tell: it reads no credentials, so a
+variable that is not set still stops the run. With `ready: false`, `refusal`
+says what the whole run lacks, such as an `--operation`. It is `null` when only
+single cases are blocked; each of those lists its own `reasons`. A preview exits
+with `0` either way. Up to alpha.14 there is no `refusal`, and `ready` can be
+`true` without an `--operation` or with more of them than `--max-requests`.
 
 To execute the example, first prepare a synthetic local API with a known widget
 and a test token in `TEST_API_TOKEN`. Then explicitly select its GET operation:

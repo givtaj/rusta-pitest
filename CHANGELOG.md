@@ -28,8 +28,8 @@
   Desktop. The report is unchanged.
 - A suite preview no longer says `ready: true` for a run that `--execute`
   refuses: one without an `--operation`, or with more of them than
-  `--max-requests`. The new report field `refusal` holds the sentence that the
-  execution would end with, or `null`.
+  `--max-requests`. The new report field `refusal` says why the whole run would
+  be refused, or is `null`. Blocked operations list their own reasons as before.
 
 ## 0.1.0-alpha.13 — Headers, file secrets and run IDs
 
