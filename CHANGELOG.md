@@ -22,6 +22,10 @@
   path, as in some webhook URLs, does show, in CI logs too. Runs with
   `--requests` above 1 or `--duration-secs` print as before. The exit code, the
   `Result:` line and the JSON report are unchanged.
+- JSON reports are written through a buffer. They used to reach the file in
+  pieces of a few bytes, one system call each, which could make a large report
+  slow to save on a slow filesystem, such as a folder mounted from Docker
+  Desktop. The report is unchanged.
 
 ## 0.1.0-alpha.13 — Headers, file secrets and run IDs
 

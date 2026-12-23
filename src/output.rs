@@ -1,7 +1,7 @@
 use std::{
     fs::{self, File, OpenOptions},
     hash::{BuildHasher, Hasher, RandomState},
-    io::{self, IsTerminal, Write},
+    io::{self, BufWriter, IsTerminal, Write},
     path::{Path, PathBuf},
 };
 
@@ -211,9 +211,8 @@ impl ReportFile {
     }
 
     fn write_value(&mut self, value: &Value) -> io::Result<()> {
-        let mut file = self.file.take().expect("prepared report file");
-        serde_json::to_writer_pretty(&mut file, value)?;
-        file.write_all(b"\n")?;
+        let file = self.file.take().expect("prepared report file");
+        let file = write_json(file, value)?;
         file.sync_all()?;
         drop(file);
         // hard_link atomically fails if the destination now exists. Rename
@@ -221,6 +220,15 @@ impl ReportFile {
         fs::hard_link(&self.temporary, &self.destination)?;
         Ok(())
     }
+}
+
+/// Write the document and a final newline through a buffer: serde_json writes
+/// in pieces of a few bytes. Return the writer with every byte flushed to it.
+fn write_json<W: Write>(writer: W, value: &Value) -> io::Result<W> {
+    let mut buffer = BufWriter::new(writer);
+    serde_json::to_writer_pretty(&mut buffer, value)?;
+    buffer.write_all(b"\n")?;
+    buffer.into_inner().map_err(io::IntoInnerError::into_error)
 }
 
 impl Drop for ReportFile {
@@ -465,6 +473,70 @@ mod tests {
             (serde_json::json!({"passed": null}), "PREVIEW"),
         ] {
             assert_eq!(result_label(&report), label);
+        }
+    }
+
+    /// serde_json writes a document in many small pieces. Each piece that
+    /// reaches a file unbuffered is a system call of its own.
+    #[test]
+    fn a_large_report_is_written_complete_through_a_buffer() {
+        struct CountingWriter {
+            bytes: Vec<u8>,
+            writes: usize,
+        }
+        impl Write for CountingWriter {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.writes += 1;
+                self.bytes.extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let samples: Vec<u32> = (0..100_000).collect();
+        let value = json!({ "samples": samples });
+        let counter = CountingWriter {
+            bytes: Vec::new(),
+            writes: 0,
+        };
+        let written = write_json(counter, &value).unwrap();
+
+        let mut expected = serde_json::to_vec_pretty(&value).unwrap();
+        expected.push(b'\n');
+        let (writes, size) = (written.writes, written.bytes.len());
+        assert!(
+            written.bytes == expected,
+            "wrote {size} bytes, expected the same {} bytes",
+            expected.len()
+        );
+        assert!(
+            size / writes >= 4096,
+            "{writes} write calls for {size} bytes"
+        );
+    }
+
+    /// A small report fits in the buffer, so its only write is the last
+    /// flush. An error there must not pass for a saved report.
+    #[test]
+    fn a_failed_write_is_an_error_even_at_the_last_flush() {
+        #[derive(Debug)]
+        struct FullDisk;
+        impl Write for FullDisk {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(io::ErrorKind::StorageFull.into())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let small = json!({ "verdict": "pass" });
+        let large = json!({ "samples": vec![0; 100_000] });
+        for value in [small, large] {
+            let error = write_json(FullDisk, &value).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::StorageFull);
         }
     }
 
