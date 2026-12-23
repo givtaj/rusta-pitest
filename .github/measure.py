@@ -130,7 +130,8 @@ def start(way, command, limit=60, during=None):
     label, out, plist = f"measure.{time.monotonic_ns()}", f"{folder}/out", f"{folder}/job.plist"
     with open(plist, "wb") as file:
         plistlib.dump({"Label": label, "ProgramArguments": ["/bin/sh", "-c", '"$@"; echo "::ended"', "sh", *command],
-                       "RunAtLoad": True, "ProcessType": "Interactive", "LegacyTimers": True, "EnvironmentVariables": env,
+                       "RunAtLoad": True, "ProcessType": "Interactive", "LegacyTimers": True,
+                       "EnvironmentVariables": {k: env[k] for k in ("HOME", "PATH", "TMPDIR", "USER") if k in env},
                        "WorkingDirectory": os.getcwd(), "StandardOutPath": out, "StandardErrorPath": out}, file)
     for domain in (f"gui/{os.getuid()}", f"user/{os.getuid()}"):
         done = subprocess.run(["launchctl", "bootstrap", domain, plist], capture_output=True, text=True)
