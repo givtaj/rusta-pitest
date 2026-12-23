@@ -210,9 +210,10 @@ pub struct RunOptions {
 }
 
 pub(crate) fn parse_url(input: &str) -> Result<Url, String> {
-    let url = Url::parse(input).map_err(|error| error.to_string())?;
+    const EXPECTED: &str = "expected an absolute http:// or https:// URL";
+    let url = Url::parse(input).map_err(|error| format!("{error}; {EXPECTED}"))?;
     if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
-        return Err("expected an absolute http:// or https:// URL".into());
+        return Err(EXPECTED.into());
     }
     Ok(url)
 }

@@ -26,14 +26,17 @@ use std::{
     process::ExitCode,
 };
 
-use clap::{CommandFactory, Parser, error::ErrorKind};
+use clap::{
+    CommandFactory, Parser,
+    error::{ContextKind, ContextValue, ErrorKind},
+};
 use reqwest::Method;
 
 use cli::{Cli, Command};
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let cli = Cli::try_parse().unwrap_or_else(|error| hide_typed_text(error).exit());
     let mut terminal = output::Terminal::new(cli.output.is_some());
     let result = run(cli, &mut terminal).await;
     match result.and_then(|code| terminal.finish().map(|()| code)) {
@@ -43,6 +46,42 @@ async fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// An error never repeats the text that was typed, because a mistyped command
+/// can hold a secret. Two things may stay, because they help: a mistyped option
+/// of dashes and letters only, and a number that the reason calls out of range.
+fn hide_typed_text(mut error: clap::Error) -> clap::Error {
+    let typed = match error.kind() {
+        ErrorKind::UnknownArgument => ContextKind::InvalidArg,
+        ErrorKind::InvalidSubcommand => ContextKind::InvalidSubcommand,
+        _ => ContextKind::InvalidValue,
+    };
+    let Some(ContextValue::String(text)) = error.get(typed) else {
+        return error;
+    };
+    let stray = typed == ContextKind::InvalidArg;
+    let option = stray && text.starts_with('-');
+    let in_a_name = |byte: u8| byte.is_ascii_alphabetic() || matches!(byte, b'-' | b'_');
+    // clap reports an empty text as a missing value or as ''.
+    if text.is_empty() || option && text.bytes().all(in_a_name) {
+        return error;
+    }
+    error.insert(typed, ContextValue::String("[hidden]".into()));
+    // clap's own tip repeats the word: "to pass '…' as a value".
+    error.remove(ContextKind::Suggested);
+    if stray {
+        let tip = if option {
+            "put '=' between an option and its value, such as --name=value"
+        } else {
+            "put quotes around a value with a space in it, such as 'Name: value'"
+        };
+        error.insert(
+            ContextKind::Suggested,
+            ContextValue::StyledStrs(vec![tip.into()]),
+        );
+    }
+    error
 }
 
 async fn run(cli: Cli, out: &mut impl Write) -> io::Result<ExitCode> {
@@ -154,7 +193,7 @@ async fn run(cli: Cli, out: &mut impl Write) -> io::Result<ExitCode> {
     };
 
     // Read header and cookie values before any report file is created. The
-    // message names options and variables, never a value.
+    // message names the option and its position, never what was typed.
     let headers = match options.headers.resolve() {
         Ok(headers) => headers,
         Err(error) => Cli::command()

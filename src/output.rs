@@ -302,10 +302,10 @@ impl RunStamp {
                 match &after[..name_len] {
                     "run_id" => expanded.push_str(&self.id),
                     "time" => expanded.push_str(&compact_utc(self.started_ms)),
-                    other => {
-                        return Err(format!(
-                            "--output has an unknown placeholder {{{other}}}; use {{run_id}} or {{time}}"
-                        ));
+                    _ => {
+                        return Err(
+                            "--output has an unknown placeholder; use {run_id} or {time}".into(),
+                        );
                     }
                 }
                 rest = &after[name_len + 1..];
@@ -438,7 +438,7 @@ mod tests {
         }
         assert_eq!(
             expand("{date}.json").unwrap_err(),
-            "--output has an unknown placeholder {date}; use {run_id} or {time}"
+            "--output has an unknown placeholder; use {run_id} or {time}"
         );
     }
 

@@ -408,7 +408,7 @@ def main():
             before = len(requests)
             result = run(file_arguments, expected=2,
                          environment={**file_environment, "RUSTA_SMOKE_API_KEY": "set-too"})
-            assert "RUSTA_SMOKE_API_KEY_FILE" in result.stderr and "set-too" not in result.stderr
+            assert "are both set; set only one" in result.stderr and "set-too" not in result.stderr
             assert len(requests) == before, "NAME and NAME_FILE both set must fail before traffic"
 
             # Every run ends with a Result line on stderr naming the run ID
@@ -432,7 +432,7 @@ def main():
             assert json.loads((directory / stamped[0]).read_text())["run_id"] == run_id
             before = len(requests)
             result = run(["get", f"{origin}/ok", "--output", "run-{date}.json"], expected=2)
-            assert "unknown placeholder {date}" in result.stderr and "Result:" not in result.stderr
+            assert "unknown placeholder" in result.stderr and "Result:" not in result.stderr
             assert len(requests) == before and not list(directory.glob("run-{date}*")), (
                 "an unknown --output placeholder must fail before traffic")
             print("File secrets and run IDs verified: header, cookie and NAME_FILE values reached "

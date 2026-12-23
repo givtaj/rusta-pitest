@@ -26,6 +26,12 @@
   pieces of a few bytes, one system call each, which could make a large report
   slow to save on a slow filesystem, such as a folder mounted from Docker
   Desktop. The report is unchanged.
+- Errors about a mistyped command never repeat the text that was typed, because
+  it can hold a secret. They name the option, show `[hidden]` in place of the
+  text and say what is wrong. Header and cookie errors give the option's
+  position, such as `--cookie-env 1`, and not a name or a variable. At most the
+  name of a mistyped option or a number out of range is shown. Exit codes are
+  unchanged.
 
 ## 0.1.0-alpha.13 — Headers, file secrets and run IDs
 
