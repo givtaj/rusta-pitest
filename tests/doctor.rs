@@ -13,7 +13,7 @@ struct TempDir(PathBuf);
 impl TempDir {
     fn new() -> Self {
         static NEXT: AtomicU32 = AtomicU32::new(0);
-        let path = std::env::temp_dir().join(format!(
+        let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
             "rusta-pitest-doctor-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
@@ -365,10 +365,11 @@ fn a_computer_without_ca_certificates_fails_before_the_target_is_tried() {
     );
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     let lines = lines(&output);
-    assert!(
-        lines[0].starts_with("FAIL — HTTP client: No CA certificates")
-            && lines[0].contains("Install the ca-certificates package"),
-        "{lines:?}"
+    assert_eq!(
+        lines[0],
+        "FAIL — HTTP client: unexpected error: No CA certificates were loaded from the system. \
+         Install the ca-certificates package, or correct SSL_CERT_FILE and SSL_CERT_DIR if they \
+         are set."
     );
     assert_eq!(
         lines[3],
