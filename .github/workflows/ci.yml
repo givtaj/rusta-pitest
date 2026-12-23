@@ -12,7 +12,7 @@ jobs:
   measure:
     name: Measure late starts (Mac ${{ matrix.mac }})
     runs-on: macos-15
-    timeout-minutes: 12
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -42,4 +42,4 @@ jobs:
         run: |
           binary=$(cargo test --locked --no-run --test calibration --message-format=json 2>/dev/null | jq -r 'select(.reason=="compiler-artifact" and .target.name=="calibration" and .executable) | .executable')
           echo "$binary"
-          python3 -u .github/measure.py "$binary" 270 now,app sleep,spin,test
+          python3 -u .github/measure.py "$binary" 600 app,now test
