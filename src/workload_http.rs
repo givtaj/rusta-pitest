@@ -43,16 +43,21 @@ pub struct Actor {
 }
 
 pub struct BoundActor<'a> {
+    /// Where the actor is in the plan file, such as `actors.alice`.
+    place: String,
     headers_env: &'a BTreeMap<String, String>,
     fixtures: BoundFixtures,
     execute: bool,
 }
 
 impl Actor {
-    pub fn bind(&self, execute: bool) -> Result<BoundActor<'_>, String> {
+    /// Read the actor's private values. An error names the value's place in the
+    /// plan, below the actor's own `place`, and never the variable or its content.
+    pub fn bind(&self, place: String, execute: bool) -> Result<BoundActor<'_>, String> {
         Ok(BoundActor {
             headers_env: &self.headers_env,
-            fixtures: BoundFixtures::load(&self.fixtures, execute)?,
+            fixtures: BoundFixtures::load(&self.fixtures, &place, execute)?,
+            place,
             execute,
         })
     }
@@ -200,9 +205,12 @@ pub fn client(timeout_ms: u64) -> Result<Client, String> {
         .map_err(|_| "http_client_configuration_invalid".into())
 }
 
+/// Check and build one request. `place` is where it is in the plan file, such as
+/// `requests.read`; an error about a private value names it.
 pub fn prepare(
     base: &Url,
     actor: &BoundActor<'_>,
+    place: &str,
     spec: &RequestSpec,
     root: &Path,
     allow_writes: bool,
@@ -263,19 +271,23 @@ pub fn prepare(
         return Err("too_many_actor_headers".into());
     }
     let mut header_bytes = 0;
-    for (name, variable) in actor.headers_env {
-        let name = HeaderName::from_bytes(name.as_bytes()).map_err(|_| "header_name_invalid")?;
+    let private_header = |variable: &str, missing: &str, place: String| {
+        if !execute {
+            return Ok(HeaderValue::from_static("preview"));
+        }
+        crate::secret::env_or_file(variable)
+            .map_err(|error| error.code(missing))
+            .and_then(|secret| secret_header(&secret))
+            .map_err(|code| format!("{code}: {place}"))
+    };
+    for (field, variable) in actor.headers_env {
+        let name = HeaderName::from_bytes(field.as_bytes()).map_err(|_| "header_name_invalid")?;
         if reserved_header(&name) {
             return Err("header_reserved".into());
         }
         validate_env_name(variable)?;
-        let value = if execute {
-            let secret = crate::secret::env_or_file(variable)
-                .map_err(|error| error.code("header_environment_missing"))?;
-            secret_header(&secret)?
-        } else {
-            HeaderValue::from_static("preview")
-        };
+        let place = format!("{}.headers_env.{field}", actor.place);
+        let value = private_header(variable, "header_environment_missing", place)?;
         insert_header(&mut headers, name, value, &mut header_bytes)?;
     }
     for (name, value) in &spec.inline_headers {
@@ -292,13 +304,8 @@ pub fn prepare(
     }
     if let Some(variable) = &spec.idempotency_key_env {
         validate_env_name(variable)?;
-        let value = if execute {
-            let secret = crate::secret::env_or_file(variable)
-                .map_err(|error| error.code("idempotency_environment_missing"))?;
-            secret_header(&secret)?
-        } else {
-            HeaderValue::from_static("preview")
-        };
+        let place = format!("{place}.idempotency_key_env");
+        let value = private_header(variable, "idempotency_environment_missing", place)?;
         insert_header(
             &mut headers,
             HeaderName::from_static("idempotency-key"),
@@ -316,10 +323,11 @@ pub fn prepare(
     *request.headers_mut() = headers;
     if execute {
         let body = if let Some(variable) = &spec.body_env {
+            let place = |code| format!("{code}: {place}.body_env");
             let body = crate::secret::env_or_file(variable)
-                .map_err(|error| error.code("body_environment_missing"))?;
+                .map_err(|error| place(error.code("body_environment_missing")))?;
             if body.len() > MAX_BODY_BYTES {
-                return Err("body_exceeds_65536_byte_limit".into());
+                return Err(place("body_exceeds_65536_byte_limit".into()));
             }
             Some(body.into_bytes())
         } else if let Some(path) = &spec.body_file {
@@ -705,7 +713,8 @@ mod tests {
         execute: bool,
         writes: bool,
     ) -> Result<PreparedRequest, String> {
-        super::prepare(base, &actor.bind(execute)?, spec, root, writes)
+        let actor = actor.bind("actors.test".into(), execute)?;
+        super::prepare(base, &actor, "requests.test", spec, root, writes)
     }
 
     fn spec(method: &str, path: &str) -> RequestSpec {
@@ -1209,7 +1218,10 @@ mod tests {
         )
         .err()
         .unwrap();
-        assert_eq!(error, "header_environment_missing");
+        assert_eq!(
+            error,
+            "header_environment_missing: actors.test.headers_env.Cookie"
+        );
         assert!(!error.contains(sentinel));
         let actor = Actor {
             headers_env: BTreeMap::from([("X-Bad\nName".into(), "TOKEN".into())]),
@@ -1779,7 +1791,7 @@ mod tests {
             prepare(&server.url, &actor_a, &request, &directory.0, true, true)
                 .err()
                 .unwrap(),
-            "body_exceeds_65536_byte_limit"
+            "body_exceeds_65536_byte_limit: requests.test.body_env"
         );
     }
 }

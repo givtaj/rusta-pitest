@@ -1154,12 +1154,15 @@ fn prepare(plan: &Plan, options: &Options) -> Result<Prepared, String> {
     let mut prepared = Prepared::new();
     for (actor, request) in pairs {
         let actor_bindings = match actors.entry(actor.clone()) {
-            Entry::Vacant(entry) => entry.insert(plan.actors[&actor].bind(options.execute)?),
+            Entry::Vacant(entry) => {
+                entry.insert(plan.actors[&actor].bind(format!("actors.{actor}"), options.execute)?)
+            }
             Entry::Occupied(entry) => entry.into_mut(),
         };
         let operation = workload_http::prepare(
             base,
             actor_bindings,
+            &format!("requests.{request}"),
             &plan.requests[&request],
             root,
             options.allow_writes || !options.execute,
@@ -2629,7 +2632,8 @@ mod tests {
         let prepared = Arc::new(
             workload_http::prepare(
                 &Url::parse("http://preview.invalid/").unwrap(),
-                &Actor::default().bind(false).unwrap(),
+                &Actor::default().bind("actor".into(), false).unwrap(),
+                "request",
                 &request,
                 std::path::Path::new("."),
                 false,

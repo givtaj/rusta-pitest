@@ -202,7 +202,11 @@ value must include its `Bearer ` prefix. Every environment binding, including
 secrets provide: when `NAME` is not set, `NAME_FILE` may name a file of at most
 64 KiB that holds the value, with trailing line breaks removed. Setting both
 fails with `environment_and_file_both_set`, and an unreadable file with
-`environment_file_unreadable`, before setup or measured traffic. Cookie and CSRF values are supplied
+`environment_file_unreadable`, before setup or measured traffic. When a private
+value is missing or malformed, the message names its place in the plan, never
+the variable or its content, as in
+`header_environment_missing: actors.alice.headers_env.Cookie`. Up to alpha.14
+it shows the code only. Cookie and CSRF values are supplied
 separately for each actor. Transport/host overrides and case-insensitive header
 collisions are refused, including collisions with `content_type` or
 `idempotency_key_env`. There are at most 64 headers, 8192 bytes per value, and

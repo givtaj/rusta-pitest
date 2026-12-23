@@ -647,7 +647,8 @@ pub async fn run(options: CapacityOptions) -> Result<Value, String> {
     let placeholder = Url::parse("http://preview.invalid/").expect("static URL");
     let request = workload_http::prepare(
         options.base_url.as_ref().unwrap_or(&placeholder),
-        &plan.actor.bind(options.execute)?,
+        &plan.actor.bind("actor".into(), options.execute)?,
+        "request",
         &plan.request,
         Path::new("."),
         false,
