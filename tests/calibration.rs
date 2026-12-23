@@ -10,6 +10,15 @@
 //! A failure on a machine busy with other builds can be noise: rerun on a quiet
 //! machine before treating it as a regression, and do not loosen a tolerance
 //! or ignore a test without saying why in the same change.
+//!
+//! The three tests that require 99.9% of offers to start get up to three tries
+//! on GitHub's hosted Macs, and one try everywhere else (`retry_timing_misses`).
+//! Those Macs now and then lose or delay a short stretch of offers, as if the
+//! machine had paused: of the first 32 finished macOS jobs that ran all three,
+//! from 12 to 23 December 2026, 12 failed on them, and none of the first 30 on
+//! Linux. A pause can only make a run worse, so one clean run shows that
+//! rusta-pitest holds the rate. A version that is clearly too slow misses every
+//! try; one that misses only now and then on these Macs can pass.
 
 use std::{
     fs,
@@ -507,8 +516,8 @@ const START_LAG_P99_MS: f64 = 50.0;
 
 /// At 1,000 offers/s for 5 s against an instant server, the scheduler must
 /// start at least 99.9% of offers (at most 5 of 5,000 skipped). The server has
-/// spare capacity (128 actors, sub-millisecond replies), so every skipped
-/// offer is the runner's own fault, not back-pressure.
+/// spare capacity (128 actors, sub-millisecond replies), so a skipped offer
+/// comes from the runner or a pause of the machine, not from back-pressure.
 ///
 /// Starting is not enough: late offers are caught up, not skipped, and the plan
 /// allows 1 s of start lag (see `workload`), so the test also bounds
@@ -517,9 +526,11 @@ const START_LAG_P99_MS: f64 = 50.0;
 #[test]
 fn open_loop_starts_999_per_mille_of_offers_at_1000_rps() {
     let _guard = exclusive();
-    let server = Server::start(Behaviour::Fast);
-    let report = workload(&server, 1000, 5000, 128);
-    assert_starts_999_per_mille(&server, &report, 5000);
+    retry_timing_misses(|| {
+        let server = Server::start(Behaviour::Fast);
+        let report = workload(&server, 1000, 5000, 128);
+        starts_999_per_mille(&server, &report, 5000)
+    });
 }
 
 /// The highest arrival rate `workload run` and `--rate` accept (`MAX_RATE` in
@@ -541,9 +552,11 @@ const ACCEPTED_RATE_CEILING: u32 = 2_000;
 #[test]
 fn open_loop_starts_999_per_mille_of_offers_at_the_accepted_ceiling() {
     let _guard = exclusive();
-    let server = Server::start(Behaviour::Fast);
-    let report = workload(&server, ACCEPTED_RATE_CEILING, 5000, 128);
-    assert_starts_999_per_mille(&server, &report, 5 * u64::from(ACCEPTED_RATE_CEILING));
+    retry_timing_misses(|| {
+        let server = Server::start(Behaviour::Fast);
+        let report = workload(&server, ACCEPTED_RATE_CEILING, 5000, 128);
+        starts_999_per_mille(&server, &report, 5 * u64::from(ACCEPTED_RATE_CEILING))
+    });
 }
 
 /// `get --rate` at the accepted ceiling with its defaults (128 slots and the
@@ -551,9 +564,11 @@ fn open_loop_starts_999_per_mille_of_offers_at_the_accepted_ceiling() {
 #[test]
 fn rate_mode_starts_999_per_mille_of_offers_at_the_accepted_ceiling() {
     let _guard = exclusive();
-    let server = Server::start(Behaviour::Fast);
-    let report = rate(&server, ACCEPTED_RATE_CEILING, 5, 128);
-    assert_starts_999_per_mille(&server, &report, 5 * u64::from(ACCEPTED_RATE_CEILING));
+    retry_timing_misses(|| {
+        let server = Server::start(Behaviour::Fast);
+        let report = rate(&server, ACCEPTED_RATE_CEILING, 5, 128);
+        starts_999_per_mille(&server, &report, 5 * u64::from(ACCEPTED_RATE_CEILING))
+    });
 }
 
 /// Ties `ACCEPTED_RATE_CEILING` to the binary: a plan at the ceiling passes
@@ -607,28 +622,123 @@ fn the_accepted_rate_ceiling_is_the_rate_tested_here() {
     );
 }
 
-/// At least 99.9% of `offered` started, the server saw them, the verdict is
-/// `pass` (or `inconclusive` when only the generator lost offers), and start
-/// lag stays within the stated bounds.
-fn assert_starts_999_per_mille(server: &Server, report: &Value, offered: u64) {
+/// Runs one offer-start test: up to three tries on GitHub's hosted Macs, one
+/// everywhere else (the reason is at the top of this file). The lines go to the
+/// stdout handle because `cargo test` hides what a passing test `println!`s.
+fn retry_timing_misses(attempt: impl FnMut() -> Result<(), String>) {
+    let github_mac = cfg!(target_os = "macos") && std::env::var_os("GITHUB_ACTIONS").is_some();
+    let tries = if github_mac { 3 } else { 1 };
+    let mut stdout = std::io::stdout();
+    let say = |line: String| writeln!(stdout, "{line}").unwrap();
+    first_clean_run(tries, say, attempt).unwrap_or_else(|miss| panic!("{miss}"));
+}
+
+/// Calls `attempt` until it is clean, at most `tries` times, and returns the
+/// last miss if none was. `say` gets a line for each miss that is tried again
+/// and, as a GitHub warning, one for a pass that needed more than one try.
+fn first_clean_run(
+    tries: u32,
+    mut say: impl FnMut(String),
+    mut attempt: impl FnMut() -> Result<(), String>,
+) -> Result<(), String> {
+    let thread = thread::current();
+    let test = thread.name().unwrap_or("timing test");
+    let mut number = 1;
+    while let Err(miss) = attempt() {
+        let miss = format!("{test} missed try {number} of {tries}: {miss}");
+        if number == tries {
+            return Err(miss);
+        }
+        say(miss);
+        number += 1;
+    }
+    if number > 1 {
+        say(format!(
+            "::warning::{test} passed on try {number} of {tries}"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_timing_miss_is_tried_again_while_tries_are_left() {
+    // The first `misses` tries miss. Returns the result, the number of tries
+    // made and the lines said.
+    let play = |tries: u32, misses: u32| {
+        let (mut made, mut lines) = (0, Vec::new());
+        let result = first_clean_run(
+            tries,
+            |line| lines.push(line),
+            || {
+                made += 1;
+                if made <= misses {
+                    Err(format!("miss {made}"))
+                } else {
+                    Ok(())
+                }
+            },
+        );
+        (result, made, lines)
+    };
+    assert_eq!(play(3, 0), (Ok(()), 1, vec![]));
+    let (result, made, lines) = play(3, 1);
+    assert_eq!((result, made, lines.len()), (Ok(()), 2, 2), "{lines:?}");
+    assert!(lines[0].ends_with(" missed try 1 of 3: miss 1"));
+    assert!(lines[1].starts_with("::warning::") && lines[1].ends_with(" passed on try 2 of 3"));
+    let (result, made, lines) = play(3, 3);
+    assert_eq!((made, lines.len()), (3, 2), "{lines:?}");
+    assert!(result.unwrap_err().ends_with(" missed try 3 of 3: miss 3"));
+    let (result, made, lines) = play(1, 1);
+    assert_eq!((made, lines.len()), (1, 0), "{lines:?}");
+    assert!(result.unwrap_err().ends_with(" missed try 1 of 1: miss 1"));
+}
+
+/// At least 99.9% of `offered` started, all of those passed, the server saw
+/// them, the verdict is `pass` (or `inconclusive` when only the generator lost
+/// offers), and start lag stays within the stated bounds.
+///
+/// Too few starts, an offer refused because its actor or slot was busy, and too
+/// much start lag are timing misses, returned as `Err` so that
+/// `retry_timing_misses` may try again. Every other failed check panics, which
+/// ends the test at once.
+fn starts_999_per_mille(server: &Server, report: &Value, offered: u64) -> Result<(), String> {
     let counts = &report["counts"];
     let started = count(counts, "started");
     assert_eq!(count(counts, "offered"), offered, "{counts}");
-    assert!(
-        started * 1000 >= offered * 999,
-        "only {started}/{offered} offers started; unsent reasons: {}",
-        counts["reasons"]
-    );
+    assert_eq!(count(counts, "passed"), started, "{counts}");
     assert!(
         server.served() >= started.saturating_sub(5),
         "server saw {} requests for {started} started offers: {counts}",
         server.served()
     );
-    // The target answers instantly, so the run is never the target's failure:
-    // it passes, or it is inconclusive if the generator lost an offer or two.
-    let limited = report["generator"]["limited"] == true;
-    let expected = if limited { "inconclusive" } else { "pass" };
+    // Every started request passed, so the verdict follows from the offers that
+    // did not start. The runner counts a busy actor or slot against the target,
+    // but this target answers instantly, and a pause can keep one busy.
+    let refused: u64 = ["actor_busy", "capacity"]
+        .iter()
+        .map(|reason| counts["reasons"][reason].as_u64().unwrap_or(0))
+        .sum();
+    let expected = if refused > 0 {
+        "fail"
+    } else if report["generator"]["limited"] == true {
+        "inconclusive"
+    } else {
+        "pass"
+    };
     assert_eq!(report["verdict"], expected, "{counts}");
+    if started * 1000 < offered * 999 {
+        return Err(format!(
+            "only {started}/{offered} offers started; unsent reasons: {}",
+            counts["reasons"]
+        ));
+    }
+    if refused > 0 {
+        return Err(format!(
+            "{started}/{offered} offers started, but {refused} found their actor or slot busy; \
+             unsent reasons: {}",
+            counts["reasons"]
+        ));
+    }
     let lag = &report["metrics"]["start_lag"];
     let lag_p95 = ms(&lag["p95_ms"], "start_lag p95_ms");
     let lag_p99 = ms(&lag["p99_ms"], "start_lag p99_ms");
@@ -636,14 +746,17 @@ fn assert_starts_999_per_mille(server: &Server, report: &Value, offered: u64) {
         "offer starts: {started}/{offered} started, start_lag p50 {} p95 {lag_p95} p99 {lag_p99} max {} ms, reasons {}",
         lag["p50_ms"], lag["max_ms"], counts["reasons"]
     );
-    assert!(
-        lag_p95 <= START_LAG_P95_MS,
-        "offers started late: start_lag p95 {lag_p95} ms > {START_LAG_P95_MS} ms: {lag}"
-    );
-    assert!(
-        lag_p99 <= START_LAG_P99_MS,
-        "offers started late: start_lag p99 {lag_p99} ms > {START_LAG_P99_MS} ms: {lag}"
-    );
+    for (name, value, bound) in [
+        ("p95", lag_p95, START_LAG_P95_MS),
+        ("p99", lag_p99, START_LAG_P99_MS),
+    ] {
+        if value > bound {
+            return Err(format!(
+                "offers started late: start_lag {name} {value} ms > {bound} ms: {lag}"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// At 100 offers/s (10 ms apart) against an instant server with 128 idle

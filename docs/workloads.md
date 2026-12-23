@@ -447,8 +447,9 @@ total duration at most 24 hours, and rates at most 2000 arrivals/second/group
 That ceiling is the highest rate the test suite checks in real time. A debug
 build sends real requests to a loopback server at 2000/s for 5 seconds, through
 both `workload run` and `--rate`, and must start at least 99.9% of the offers
-with start lag at most 10 ms at p95 and 50 ms at p99. A second test runs the
-scheduler alone at 2000/s with the HTTP call stubbed. The suite fails if the
+with start lag at most 10 ms at p95 and 50 ms at p99. On GitHub's hosted Macs,
+whose timing is less steady, one of up to three tries must. A second test runs
+the scheduler alone at 2000/s with the HTTP call stubbed. The suite fails if the
 accepted ceiling rises above the rate it tests. Short release runs on one
 machine also left no offer late at 10,000/s against a loopback server, but the
 suite cannot show that on shared CI runners, so plans cannot ask for it.
