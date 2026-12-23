@@ -1366,6 +1366,7 @@ dependencies = [
  "clap",
  "hdrhistogram",
  "jsonschema",
+ "libc",
  "reqwest",
  "serde",
  "serde_json",

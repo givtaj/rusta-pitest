@@ -10,7 +10,9 @@ use std::{
 };
 
 use hdrhistogram::Histogram;
-use reqwest::{Client, Method, Request, StatusCode, header::HeaderMap, redirect, retry};
+use reqwest::{
+    Client, ClientBuilder, Method, Request, StatusCode, header::HeaderMap, redirect, retry,
+};
 use tokio::task::JoinSet;
 
 use crate::{
@@ -166,6 +168,16 @@ impl Stats {
     }
 }
 
+/// The HTTP client settings of a direct request, shared with `doctor`.
+pub(crate) fn client_builder(timeout: Duration) -> ClientBuilder {
+    Client::builder()
+        .http1_only()
+        .no_proxy()
+        .redirect(redirect::Policy::none())
+        .retry(retry::never())
+        .timeout(timeout)
+}
+
 /// `headers` come from [`crate::headers::HeaderOptions::resolve`]; reports
 /// and terminal output name them but never show their values.
 pub async fn run(
@@ -215,12 +227,7 @@ pub async fn run_with_contract(
         "timeout_ms": options.timeout_ms,
         "expect_status": options.expect_status,
     });
-    let client = Client::builder()
-        .http1_only()
-        .no_proxy()
-        .redirect(redirect::Policy::none())
-        .retry(retry::never())
-        .timeout(Duration::from_millis(u64::from(options.timeout_ms)))
+    let client = client_builder(Duration::from_millis(u64::from(options.timeout_ms)))
         .pool_max_idle_per_host(concurrency as usize)
         .build()?;
 

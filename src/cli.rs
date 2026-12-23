@@ -26,6 +26,13 @@ pub enum Command {
         #[arg(long, default_value_t = 200, value_parser = parse_status)]
         expect_status: u16,
     },
+    /// Say what is wrong with a setup before a first run; saves and changes nothing
+    ///
+    /// Give it the URL, the header and cookie options and the --output of your
+    /// get or post command. It prints one line per check, with what to do about
+    /// each problem, and exits 1 if it found one. With --output it checks that
+    /// a report could be saved there, and saves none.
+    Doctor(crate::doctor::DoctorOptions),
     /// Generate a reviewable suite from a raw OpenAPI contract
     Openapi {
         #[command(subcommand)]

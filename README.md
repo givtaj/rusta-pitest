@@ -166,6 +166,34 @@ that are not secret, `-H 'X-Tenant: acme'` and `--cookie theme=dark` take the
 value directly, curl style. Header and cookie values are never printed or saved
 in reports; the summary and JSON report list only the header names that were sent.
 
+### Find what is wrong with your setup
+
+Give `doctor` the URL, the header and cookie options and the `--output` of the
+command you want to run. It is newer than alpha.13; until the next release, run
+it from the source checkout.
+
+```sh
+cargo run --locked -- doctor "$API_URL" --cookie-env token=API_TOKEN --output check.json
+```
+
+It prints one line per check, with what to do about each problem:
+
+```text
+PASS — HTTP client: starts
+PASS — Report file: the name is free and its folder is writable
+FAIL — Headers and cookies: --cookie-env token: environment variable API_TOKEN is not set or is not UTF-8, and API_TOKEN_FILE does not name a file. Correct the option, or the variable or file it names.
+PASS — Target: http://127.0.0.1:8000 answered one GET with status 200
+```
+
+`doctor` saves no report and changes no file or setting. It sends one GET to the
+URL you give it, without your headers and cookies, and any HTTP status counts as
+an answer. Without a URL it sends nothing. A check you gave nothing for shows
+`SKIP`. No line shows a header or cookie value, a file's path, or more of the
+URL than its scheme, host and port. The exit code is `1` when a check fails and
+`0` when none does.
+
+To check a workload plan or a suite file, preview it instead.
+
 ### Try it locally
 
 Start a temporary HTTP server in an empty directory, bound to loopback only:
@@ -463,12 +491,13 @@ or credentials. Use `--help`, `get --help`, `post --help`, or `target --help` fo
 the command reference.
 
 Exit codes: `0` when every request meets its status and enabled contract checks,
-a profile dry run completes, or the wizard is cancelled; `1` for failed checks
-or runner/report errors; `2` for invalid command-line arguments; `3` for a
-`--rate` run that is `inconclusive` because only this client's scheduling lost
-offers. Workload and capacity runs use the same `3`. Generic requests check
-status codes. SleepAPI profiles can additionally assert response contents with
-`--validate-contract`; any contract failure exits `1`.
+a profile dry run completes, `doctor` finds no problem, or the wizard is
+cancelled; `1` for failed checks, including those of `doctor`, or runner/report
+errors; `2` for invalid command-line arguments; `3` for a `--rate` run that is
+`inconclusive` because only this client's scheduling lost offers. Workload and
+capacity runs use the same `3`. Generic requests check status codes. SleepAPI
+profiles can additionally assert response contents with `--validate-contract`;
+any contract failure exits `1`.
 
 ## Saving JSON reports
 
@@ -491,6 +520,8 @@ never overwritten. To keep one command that saves every run, put `{run_id}` or
 summary line carry. Quote the path so that the shell leaves the braces alone.
 Output preparation happens before traffic. Wizard cancellation creates no
 report. `catalogue` and `profile --dry-run` cannot be combined with `--output`.
+[`doctor`](#find-what-is-wrong-with-your-setup) checks the destination and saves
+nothing there.
 
 Every run that produces a result ends with one summary line on stderr, after
 the report, so that logs that keep earlier runs, such as a restarted
