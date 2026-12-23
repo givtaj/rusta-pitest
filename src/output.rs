@@ -517,6 +517,29 @@ mod tests {
         );
     }
 
+    /// A small report fits in the buffer, so its only write is the last
+    /// flush. An error there must not pass for a saved report.
+    #[test]
+    fn a_failed_write_is_an_error_even_at_the_last_flush() {
+        #[derive(Debug)]
+        struct FullDisk;
+        impl Write for FullDisk {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(io::ErrorKind::StorageFull.into())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let small = json!({ "verdict": "pass" });
+        let large = json!({ "samples": vec![0; 100_000] });
+        for value in [small, large] {
+            let error = write_json(FullDisk, &value).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::StorageFull);
+        }
+    }
+
     /// In a container the process ID repeats from run to run, and a run that
     /// is killed leaves its temporary report behind.
     #[test]
