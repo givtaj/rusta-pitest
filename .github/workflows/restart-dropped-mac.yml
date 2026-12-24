@@ -19,7 +19,7 @@ jobs:
     name: Restart the Mac check if it never ran
     # The run of a dropped job fails. If a person or a newer push cancels a
     # waiting job, its run is cancelled too.
-    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 10
+    if: github.event.workflow_run.conclusion == 'failure'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -27,6 +27,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RUN: ${{ github.event.workflow_run.id }}
+          TRY: ${{ github.event.workflow_run.run_attempt }}
           COMMIT: ${{ github.event.workflow_run.head_sha }}
         run: |
           api="repos/$GITHUB_REPOSITORY"
@@ -39,12 +40,13 @@ jobs:
             | select(any(.labels[]; startswith("macos")) and .conclusion == "cancelled" and .steps == [])][0].id // empty')
           [ -n "$job" ] || leave "no Mac job was dropped"
 
-          # Checked last, because restarting the run of an older commit can cancel
+          # Asked last, because restarting the run of an older commit can cancel
           # the run of a newer one.
           newest=$(gh api "$api/commits/main" --jq .sha &&
             gh api --paginate "$api/pulls?state=open&per_page=100" --jq '.[].head.sha')
           grep -qx "$COMMIT" <<< "$newest" ||
             leave "$COMMIT is not the newest commit of main or of an open pull request"
 
+          [ "$TRY" -lt 10 ] || leave "try $TRY was dropped too: start the Mac job by hand"
           gh api --silent --method POST "$api/actions/jobs/$job/rerun"
           echo "Restarted: Mac job $job of run $RUN"
