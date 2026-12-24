@@ -1384,7 +1384,7 @@ fn two_operation_contract() -> Value {
 }
 
 /// A preview says "ready" only when the same command with `--execute` starts,
-/// and says what the whole run lacks in the execution's own words.
+/// and `refusal` is the sentence that the execution would end with.
 #[test]
 fn a_preview_is_ready_only_when_the_same_run_would_start() {
     const BASE: &str = "--base-url";
@@ -2256,6 +2256,8 @@ fn cookie_environment_names_are_validated_without_echoing_them_or_loading_secret
         assert_exit(&preview, true);
         let report: Value = serde_json::from_slice(&preview.stdout).unwrap();
         assert_eq!(report["ready"], false);
+        // Nothing is wrong with the command as a whole; the operation has its own reasons.
+        assert_eq!(report.get("refusal"), Some(&Value::Null));
         assert!(!String::from_utf8_lossy(&preview.stdout).contains(&variable));
         assert!(!String::from_utf8_lossy(&preview.stderr).contains(&variable));
         let output = run_cookie_suite(
