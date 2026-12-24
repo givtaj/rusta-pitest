@@ -198,13 +198,13 @@ impl BoundFixtures {
         mut resolve: impl FnMut(&str) -> Result<String, String>,
     ) -> Result<Self, String> {
         if declarations.len() > MAX_FIXTURES {
-            return Err("too_many_actor_fixtures".into());
+            return Err("too_many_actor_fixtures: actor.fixtures".into());
         }
         let mut remaining = MAX_ACTOR_FIXTURE_BYTES;
         let mut fixtures = BTreeMap::new();
         for (name, declaration) in declarations {
             if !safe_id(name) {
-                return Err("fixture_name_invalid".into());
+                return Err("fixture_name_invalid: actor.fixtures".into());
             }
             validate_env_name(&declaration.env).map_err(|code| at(name, &code))?;
             let (value, request_number) = if execute {
@@ -245,7 +245,8 @@ impl BoundFixtures {
     fn get(&self, reference: &FixtureRef) -> Result<&BoundFixture, String> {
         self.0
             .get(&reference.fixture)
-            .ok_or_else(|| at(&reference.fixture, "fixture_reference_unknown"))
+            // The unknown name stays out of the message: it could be a pasted value.
+            .ok_or_else(|| "fixture_reference_unknown".into())
     }
 
     pub(super) fn scalar(&self, reference: &FixtureRef) -> Result<Option<Cow<'_, str>>, String> {
@@ -476,23 +477,36 @@ mod tests {
                 .unwrap(),
             "fixture_value_exceeds_limit: actor.fixtures.value",
         );
-        let declarations = (0..(MAX_ACTOR_FIXTURE_BYTES / MAX_FIXTURE_VALUE_BYTES + 1))
-            .map(|i| {
-                (
-                    format!("fixture-{i}"),
-                    FixtureDecl {
-                        env: "RUSTA_FIXTURE_UNIT_SYNTHETIC".into(),
-                        kind: FixtureKind::String,
-                    },
-                )
-            })
-            .collect();
-        assert_eq!(
-            BoundFixtures::load_with(&declarations, true, |_| Ok(literal.clone()))
-                .err()
-                .unwrap(),
-            "actor_fixture_bytes_exceed_limit: actor.fixtures",
-        );
+        let declare = |name: String| {
+            let declaration = FixtureDecl {
+                env: "RUSTA_FIXTURE_UNIT_SYNTHETIC".into(),
+                kind: FixtureKind::String,
+            };
+            (name, declaration)
+        };
+        let many = |count| {
+            (0..count)
+                .map(|i| declare(format!("fixture-{i}")))
+                .collect()
+        };
+        for (declarations, code) in [
+            (
+                many(MAX_ACTOR_FIXTURE_BYTES / MAX_FIXTURE_VALUE_BYTES + 1),
+                "actor_fixture_bytes_exceed_limit",
+            ),
+            (many(MAX_FIXTURES + 1), "too_many_actor_fixtures"),
+            (
+                BTreeMap::from([declare("not an ID".into())]),
+                "fixture_name_invalid",
+            ),
+        ] {
+            assert_eq!(
+                BoundFixtures::load_with(&declarations, true, |_| Ok(literal.clone()))
+                    .err()
+                    .unwrap(),
+                format!("{code}: actor.fixtures"),
+            );
+        }
         let assert = assertion(json!({"pointer": "", "equals": {"fixture": "value"}}));
         let fixtures = load_fixture("array", "[]").unwrap();
         assert!(

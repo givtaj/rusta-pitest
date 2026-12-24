@@ -1124,8 +1124,8 @@ fn required_pairs(plan: &Plan) -> BTreeSet<(String, String)> {
     pairs
 }
 
-/// Say which actor and request of the plan an error is about. One about a single
-/// value names it as `actor.…` or `request.…`, which is its place in a capacity
+/// Say which actor and request of the plan an error is about. One about a part of
+/// either names it as `actor.…` or `request.…`, which is its place in a capacity
 /// plan; the code before the first colon stays as it is.
 fn in_plan(error: String, actor: &str, request: &str) -> String {
     if let Some((code, value)) = error.split_once(": actor.") {
@@ -1158,6 +1158,7 @@ fn prepare(plan: &Plan, options: &Options) -> Result<Prepared, String> {
     }
     let placeholder = Url::parse("http://preview.invalid/").expect("static URL");
     let base = options.base_url.as_ref().unwrap_or(&placeholder);
+    workload_http::check_base(base)?;
     let root = options
         .plan
         .parent()

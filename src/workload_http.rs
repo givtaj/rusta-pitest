@@ -200,9 +200,9 @@ pub fn client(timeout_ms: u64) -> Result<Client, String> {
         .map_err(|_| "http_client_configuration_invalid".into())
 }
 
-/// Check and build one request. An error is a code, and one about a single value
-/// adds the value's place, such as `actor.headers_env.Cookie` or
-/// `request.body_env`. It never holds the variable's name or its content.
+/// Check and build one request. An error is a code. One about a part of the actor
+/// or of the request adds its place, such as `actor.headers_env.Cookie`, and never
+/// the variable that stands there or its content.
 pub fn prepare(
     base: &Url,
     actor: &BoundActor<'_>,
@@ -263,7 +263,7 @@ pub fn prepare(
     }
     let mut headers = HeaderMap::new();
     if actor.headers_env.len() > MAX_HEADERS {
-        return Err("too_many_actor_headers".into());
+        return Err("too_many_actor_headers: actor.headers_env".into());
     }
     let mut header_bytes = 0;
     let private_header = |variable: &str, missing: &str| {
@@ -276,9 +276,10 @@ pub fn prepare(
     };
     for (name, variable) in actor.headers_env {
         let place = format!("actor.headers_env.{name}");
-        let name = HeaderName::from_bytes(name.as_bytes()).map_err(|_| "header_name_invalid")?;
+        let name = HeaderName::from_bytes(name.as_bytes())
+            .map_err(|_| "header_name_invalid: actor.headers_env")?;
         if reserved_header(&name) {
-            return Err("header_reserved".into());
+            return Err("header_reserved: actor.headers_env".into());
         }
         let value = private_header(variable, "header_environment_missing").map_err(at(&place))?;
         insert_header(&mut headers, name, value, &mut header_bytes)?;
@@ -386,7 +387,8 @@ fn insert_header(
     Ok(())
 }
 
-fn target_url(base: &Url, path: &str) -> Result<Url, String> {
+/// Check the target on its own, so that an error about it blames no request.
+pub fn check_base(base: &Url) -> Result<(), String> {
     if !matches!(base.scheme(), "http" | "https")
         || base.host_str().is_none()
         || !base.username().is_empty()
@@ -396,7 +398,11 @@ fn target_url(base: &Url, path: &str) -> Result<Url, String> {
     {
         return Err("base_url_invalid".into());
     }
-    validate_path(base.path(), false)?;
+    validate_path(base.path(), false)
+}
+
+fn target_url(base: &Url, path: &str) -> Result<Url, String> {
+    check_base(base)?;
     validate_path(path, true)?;
     let prefix = base.path().trim_end_matches('/');
     let combined = format!("{prefix}{path}");
@@ -1081,7 +1087,7 @@ mod tests {
                 )
                 .err()
                 .unwrap(),
-                "header_reserved"
+                "header_reserved: actor.headers_env"
             );
         }
         let actor = Actor {
@@ -1223,7 +1229,7 @@ mod tests {
             headers_env: BTreeMap::from([("X-Bad\nName".into(), "TOKEN".into())]),
             ..Actor::default()
         };
-        assert!(
+        assert_eq!(
             prepare(
                 &base(),
                 &actor,
@@ -1232,7 +1238,9 @@ mod tests {
                 false,
                 false
             )
-            .is_err()
+            .err()
+            .unwrap(),
+            "header_name_invalid: actor.headers_env"
         );
         for variable in ["", "9TOKEN", "TOKEN=value", "TOKEN\n"] {
             assert!(validate_env_name(variable).is_err());
@@ -1258,7 +1266,7 @@ mod tests {
             )
             .err()
             .unwrap(),
-            "too_many_actor_headers"
+            "too_many_actor_headers: actor.headers_env"
         );
         let mut headers = HeaderMap::new();
         let mut total = 0;

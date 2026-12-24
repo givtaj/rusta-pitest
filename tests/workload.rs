@@ -577,6 +577,16 @@ fn a_private_value_that_stops_the_run_is_named_by_its_place_in_the_plan() {
         );
         assert!(server.seen().is_empty());
     }
+
+    // An error about the target blames no request.
+    let output = command(&temp, &plan(), None)
+        .args(["--base-url", "http://127.0.0.1:9/?target-private"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "Workload preflight failed: base_url_invalid\n"
+    );
 }
 
 #[test]
@@ -1699,9 +1709,10 @@ fn actor_fixture_preview_rejects_unknown_references_and_invalid_pointers() {
     let mut invalid_pointer = actor_fixture_plan();
     invalid_pointer["requests"]["read"]["expect_fields"][1]["pointer"] = json!("/bad~2escape");
     for (invalid, reason) in [
+        // The unknown name is not repeated: a value could have been pasted there.
         (
             unknown,
-            "fixture_reference_unknown: actors.b.fixtures.filter",
+            "fixture_reference_unknown: requests.read for actors.b",
         ),
         (
             wrong_type,
