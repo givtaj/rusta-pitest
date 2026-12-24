@@ -1383,8 +1383,9 @@ fn two_operation_contract() -> Value {
     spec
 }
 
-/// A preview says "ready" only when the same command with `--execute` starts,
-/// and `refusal` is the sentence that the execution would end with.
+/// A preview says "ready" only when the same command with `--execute` starts, as
+/// far as a preview can tell, and `refusal` is the sentence that the execution
+/// would end with.
 #[test]
 fn a_preview_is_ready_only_when_the_same_run_would_start() {
     const BASE: &str = "--base-url";
@@ -1451,6 +1452,44 @@ fn a_preview_is_ready_only_when_the_same_run_would_start() {
         let requests = if refusal.is_none() { 2 } else { 0 };
         assert_eq!(server.finish().len(), requests, "{arguments:?}");
     }
+}
+
+/// A run that is refused as a whole reads no credential. Nobody writes to this
+/// pipe, so a command that opened it would hang until `run_env` stops it.
+#[test]
+#[cfg(unix)]
+fn a_run_refused_as_a_whole_reads_no_credential() {
+    let directory = TempDir::new();
+    let suite = directory.generate(&widget_contract(true));
+    let pipe = directory.path("token");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let output = run_env(
+        &directory.0,
+        &[
+            "suite",
+            "run",
+            &suite,
+            "--base-url",
+            "http://127.0.0.1:9",
+            "--fixture",
+            "getWidget.path.id=w_001",
+            "--auth-env",
+            "bearer=RUSTA_SUITE_TOKEN",
+            "--execute",
+        ],
+        &[("RUSTA_SUITE_TOKEN_FILE", &pipe)],
+    );
+    assert_exit(&output, false);
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "Suite preflight failed: execution requires at least one --operation\n"
+    );
 }
 
 #[test]

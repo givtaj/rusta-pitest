@@ -78,11 +78,11 @@ the plan was produced; its report has `passed: null`, not an execution pass.
 `ready: true` means that the same command would start with `--execute` and a new
 `--output` name, as far as a preview can tell: it reads no credentials, so a
 variable that is not set can still stop the run. With `ready: false`, `refusal`
-says what is wrong with the command as a whole, such as a missing `--operation`.
-It is `null` when only single cases are blocked; each of those lists its own
-`reasons`. A preview exits with `0` either way. Up to alpha.14 there is no
-`refusal`, and `ready` can be `true` without an `--operation` or with more of
-them than `--max-requests`.
+names the first thing that is wrong with the command as a whole, such as a
+missing `--operation`. It is `null` when only single cases are blocked; each of
+those lists its own `reasons`. A preview exits with `0` either way. Up to
+alpha.14 there is no `refusal`, and `ready` can be `true` without an
+`--operation` or with more of them than `--max-requests`.
 
 To execute the example, first prepare a synthetic local API with a known widget
 and a test token in `TEST_API_TOKEN`. Then explicitly select its GET operation:
@@ -265,6 +265,8 @@ existing benchmark reports are unchanged. Reports record build identity, suite
 and contract digests, execution settings, per-case outcomes/check coverage, and
 total/selected/passed/failed/blocked/skipped counts. Unselected operations remain
 visible. A successful selected run does not claim complete contract coverage.
+[Bind an environment and execute](#bind-an-environment-and-execute) explains
+`ready` and `refusal` in the report of a preview.
 
 Reports omit target URLs, fixture values, auth bindings and values, response
 payloads, and third-party error details. Failures use reason codes rather than
