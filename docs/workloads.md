@@ -155,9 +155,10 @@ Releases up to alpha.12 accept whole numbers only.
 ### Plan errors
 
 A plan that cannot run is refused before any request is sent, with a stable
-code, the field's place in the plan, and what it accepts. Values found in the
-plan are never repeated, because a plan can hold private literal query values;
-only the names that it gives are shown, such as an actor's or a header's.
+code, the field's place in the plan, and what it accepts. Of the plan's own
+content, only names, limits and counts are shown, such as an actor's or a
+header's name. Other values are never repeated, because a plan can hold private
+literal query values.
 
 ```text
 Workload preflight failed: invalid_workload_structure: phases[0].rates.load: expected a number of arrivals per second from 0 to 2000 with at most 6 decimal places, such as 0.25 for one arrival every 4 seconds; found a negative number

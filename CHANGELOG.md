@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- When a workload or capacity sweep does not start because a private value is
+  missing or malformed, the message names the value's place in the plan but not
+  the variable that stands there, as in
+  `fixture_environment_missing_or_invalid: actors.alice.fixtures.tenants`. An
+  error about a workload's request as a whole names the request and the actor,
+  as in `request_path_invalid: requests.read for actors.alice`. A capacity plan
+  has only one of each, so there it is the code alone. The code stays first, and
+  the value itself is still never shown.
+
 ## 0.1.0-alpha.14 — Verdict first and clean stops
 
 - A run that sends one request, the default for `get`, `post` and `target`,
