@@ -513,6 +513,7 @@ impl Recorder {
             let counts = &mut self.series(request, &active.group, &active.phase).counts;
             counts.unsent += 1;
             *counts.reasons.entry(reason.into()).or_default() += 1;
+            self.checks.record(&active.actor, request, reason);
             self.unsent_event(active, step, reason);
         }
     }
@@ -532,6 +533,8 @@ impl Recorder {
 
     /// Account future arrivals without building one object per planned request.
     /// Return the number of event objects constructed, for bounded-work tests.
+    /// Selected checks don't count them: only a stopped run has arrivals left,
+    /// and it fails whatever its checks say.
     fn bulk_unsent(&mut self, plan: &Plan, cursor: &mut Cursor, reason: &str) -> u64 {
         let group = &plan.groups[&cursor.group];
         let remaining = cursor.total - cursor.next;
@@ -577,8 +580,11 @@ impl Recorder {
     }
 
     fn finish(&mut self, active: &Active, outcome: &Outcome, started: Instant, finished: Instant) {
-        self.checks
-            .record(&active.actor, &active.steps[active.step].request, outcome);
+        self.checks.record(
+            &active.actor,
+            &active.steps[active.step].request,
+            outcome.reason,
+        );
         let metrics = self.series(
             &active.steps[active.step].request,
             &active.group,
@@ -1674,7 +1680,7 @@ async fn run_plan(plan: Plan, options: Options, executor: Executor) -> Result<Va
         && aggregate.counts.cancelled == 0
         && failures_allowed
         && thresholds_passed
-        && recorder.checks.met(|_, _| false);
+        && recorder.checks.met(false);
     let generator_late = aggregate
         .counts
         .reasons
@@ -1694,15 +1700,7 @@ async fn run_plan(plan: Plan, options: Options, executor: Executor) -> Result<Va
                 .thresholds
                 .iter()
                 .all(|threshold| target_meets(threshold, &recorder.metrics, &sent))
-            // As in `target_meets`, only late offers of the same operation, in
-            // the actor's group, excuse a check that nothing measured.
-            && recorder.checks.met(|actor, operation| {
-                recorder.metrics.iter().any(|((request, group, _), metrics)| {
-                    request == operation
-                        && plan.groups[group].actors.iter().any(|id| id == actor)
-                        && metrics.counts.reasons.contains_key(GENERATOR_LATE)
-                })
-            })
+            && recorder.checks.met(true)
     };
     let verdict = run_verdict(passed, generator_late, target_passed);
     let series:Vec<_>=recorder.metrics.iter().map(|((request,group,phase),metrics)|json!({"request":request,"group":group,"phase":phase,"metrics":metrics.json()})).collect();
@@ -3479,44 +3477,73 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn only_late_offers_that_could_measure_a_required_check_excuse_it() {
-        // Each group's first offer is sent and its other two are late. Actor
-        // b's late reads are in every run, and never excuse a check on actor a.
-        for (executor, a_requests, check, verdict) in [
-            // Every offer that could have measured the check was late.
+    async fn a_required_check_is_excused_only_if_all_its_own_offers_were_late() {
+        // A group's first offer is sent on time, and its other two are late.
+        let sequence = json!([{"request":"read"},{"request":"list"}]);
+        let cases: [(Executor, Value, &str, &str); 7] = [
+            // The target was never asked for the list, only for a read.
             (
-                fake_http as Executor,
-                ["read", "list", "list"],
+                fake_http,
+                json!({"actors":["a"],"requests":["read","list"]}),
                 "a/list",
                 "inconclusive",
             ),
-            // The target answered the only read of actor a with status 500.
+            // It rejected actor b, and never heard from actor a.
             (
-                failing_http as Executor,
-                ["read", "list", "list"],
+                failing_http,
+                json!({"actors":["b","a"],"sequence":sequence}),
+                "a/list",
+                "inconclusive",
+            ),
+            // It rejected actor a. Later offers of the same check were late.
+            (
+                failing_http,
+                json!({"actors":["a"],"requests":["read"]}),
                 "a/read",
                 "fail",
             ),
-            // Late reads of actor a do not excuse a mismatch.
+            // The same, but the late offers are those of other actors.
             (
-                mismatching_http as Executor,
-                ["read", "list", "read"],
+                failing_http,
+                json!({"actors":["a","b","c"],"requests":["read"]}),
                 "a/read",
                 "fail",
             ),
-        ] {
+            // It failed the first step, so the second one was not sent.
+            (
+                failing_http,
+                json!({"actors":["a"],"sequence":sequence}),
+                "a/list",
+                "fail",
+            ),
+            // A mismatch fails the run, however many other offers were late.
+            (
+                mismatching_http,
+                json!({"actors":["a"],"requests":["read"]}),
+                "a/read",
+                "fail",
+            ),
+            // The plan never offers this pair, so nothing late could measure it.
+            (
+                fake_http,
+                json!({"actors":["a","b"],"requests":["read","list"]}),
+                "a/list",
+                "fail",
+            ),
+        ];
+        for (executor, group, check, verdict) in cases {
             let mut value = minimal_value();
             // Field checks need a fixture. Cargo sets this variable for every
             // test it runs, and a version's major number is valid JSON.
             let actor =
                 json!({"fixtures":{"id":{"env":"CARGO_PKG_VERSION_MAJOR","type":"integer"}}});
-            value["actors"] = json!({"a":actor,"b":actor});
+            value["actors"] = json!({"a":actor,"b":actor,"c":actor});
             value["requests"]["read"]["expect_fields"] =
                 json!([{"pointer":"/id","equals":{"fixture":"id"}}]);
             value["requests"]["list"] = value["requests"]["read"].clone();
-            value["groups"] = json!({"a":{"actors":["a"],"max_in_flight":1,"requests":a_requests},
-                "b":{"actors":["b"],"max_in_flight":1,"requests":["read"]}});
-            value["phases"] = json!([{"name":"normal","duration_ms":300,"rates":{"a":10,"b":10}}]);
+            value["groups"]["load"] = group;
+            value["groups"]["load"]["max_in_flight"] = json!(1);
+            value["phases"][0]["duration_ms"] = json!(300);
             value["thresholds"] =
                 json!([{"metric":"error_rate","maximum":1},{"metric":"unsent_rate","maximum":1}]);
             // The thresholds allow every loss, so the same run passes when the
@@ -3529,12 +3556,13 @@ mod tests {
                 let report = run_with_late_start(options, executor).await;
                 assert_eq!(
                     (
-                        &report["generator"]["scheduler_late_unsent"],
+                        &report["counts"]["started"],
                         &report["passed"],
                         &report["verdict"]
                     ),
-                    (&json!(4), &json!(verdict == "pass"), &json!(verdict)),
-                    "{check}: {}",
+                    (&json!(1), &json!(verdict == "pass"), &json!(verdict)),
+                    "{check} in {}: {}",
+                    value["groups"]["load"],
                     report["check_verdict"]
                 );
             }

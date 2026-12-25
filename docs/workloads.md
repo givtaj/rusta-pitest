@@ -526,7 +526,7 @@ load generator on this machine, not the target. Executed workload and capacity r
 
 | `verdict` | `passed` | Exit code | Meaning |
 | --- | --- | --- | --- |
-| `pass` | `true` | `0` | The run met every rule above. |
+| `pass` | `true` | `0` | The run met every rule above and, with `--require-checks`, every selected check passed. |
 | `fail` | `false` | `1` | The target failed, or the run failed for a reason other than generator losses. |
 | `inconclusive` | `false` | `3` | Only `scheduler_late` losses kept the run from passing. The target was not judged. |
 | `preview` | `null` | `0` | Nothing was sent. |
@@ -585,7 +585,9 @@ capture. An interrupted run also sets top-level `interrupted: true`; even a
 fully retained prefix is not a complete uninterrupted run. Abrupt termination
 or failure to publish the report can still prevent an artifact from being saved.
 
-### Report a verdict for required field checks
+<a id="report-a-verdict-for-required-field-checks"></a>
+
+### Report a verdict for selected field checks
 
 From alpha.11, `workload run --report-check ACTOR/OPERATION`
 adds `check_verdict` to the workload JSON on stdout and in `--output`.
@@ -634,15 +636,22 @@ cargo run --locked -- workload run examples/actor-fixtures.json \
 ```
 
 The run now passes only if it meets the workload's own rules and every selected
-pair has the verdict `pass`. A pair with a mismatch makes the run `fail` with
-exit code `1`, even if a threshold allows the failure or the generator lost
-offers. An unmeasured pair does the same, with one exception: the run is
-`inconclusive` and exits `3` if offers of that operation in the actor's group
-were lost to `scheduler_late` and nothing else makes the run `fail`.
+pair has the verdict `pass`. This matters for plans whose thresholds allow
+failed or unsent requests. This plan has no thresholds, so a mismatch fails it
+even without the option.
 
-The option never makes a failing run pass. `check_verdict` gets
-`"required": true`, also in a preview. A preview still has `passed: null` and
-exits `0`.
+A pair with a mismatch makes the run `fail` with exit code `1`, even if the
+generator lost offers. An unmeasured pair does the same, with one exception: the
+run is `inconclusive` and exits `3` if every offer of the pair was lost to
+`scheduler_late` and nothing else makes the run `fail`.
+
+If only a check fails the run, every threshold still shows `"passed": true`. The
+reason is in `check_verdict`, which gets `"required": true` with the option,
+also in a preview. A preview still has `passed: null` and exits `0`.
+
+A pair that the plan never offers stays unmeasured and fails every run. Requests
+and actors [rotate together](#scheduling-and-bounds): in a group with two of
+each, an actor only ever gets one of the two requests.
 
 ## Capacity sweeps
 

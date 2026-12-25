@@ -30,10 +30,10 @@
   `--report-check` passes. Without it, a run whose thresholds allow failures
   ends with `Result: PASS` and exit code 0 even when a picked check failed or
   was never measured. With it, such a run fails with exit code 1. The run is
-  `inconclusive` and exits with 3 if a check was never measured, offers of its
-  operation in its actor's group were lost to `scheduler_late`, and nothing else
-  makes the run fail. With the option, `check_verdict` has `"required": true`.
-  Runs without it, and their reports, are unchanged.
+  `inconclusive` and exits with 3 if every offer of an unmeasured check was lost
+  to `scheduler_late` and nothing else makes the run fail. With the option,
+  `check_verdict` has `"required": true`. Runs without it, and their reports,
+  are unchanged.
 
 ## 0.1.0-alpha.13 — Headers, file secrets and run IDs
 
