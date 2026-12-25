@@ -26,6 +26,12 @@
   pieces of a few bytes, one system call each, which could make a large report
   slow to save on a slow filesystem, such as a folder mounted from Docker
   Desktop. The report is unchanged.
+- A suite preview no longer says `ready: true` for a run that `--execute`
+  refuses: one without an `--operation`, or with more of them than
+  `--max-requests`. The new report field `refusal` names the first thing that is
+  wrong with the command as a whole, or is `null`. It is also `null` when only
+  single operations are blocked: `ready` is then `false` too, and each of them
+  lists its own reasons as before.
 
 ## 0.1.0-alpha.13 — Headers, file secrets and run IDs
 

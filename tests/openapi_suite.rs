@@ -1383,6 +1383,115 @@ fn two_operation_contract() -> Value {
     spec
 }
 
+/// A preview says "ready" only when the same command with `--execute` starts, as
+/// far as a preview can tell, and `refusal` is the sentence that the execution
+/// would end with.
+#[test]
+fn a_preview_is_ready_only_when_the_same_run_would_start() {
+    const BASE: &str = "--base-url";
+    for (arguments, refusal) in [
+        (
+            &[BASE][..],
+            Some("execution requires at least one --operation"),
+        ),
+        (
+            &["--operation", "health"],
+            Some("execution requires an explicit --base-url"),
+        ),
+        (
+            &[
+                BASE,
+                "--operation",
+                "health",
+                "--operation",
+                "other",
+                "--max-requests",
+                "1",
+            ],
+            Some("selected operations exceed --max-requests"),
+        ),
+        (
+            &[
+                BASE,
+                "--operation",
+                "health",
+                "--operation",
+                "other",
+                "--max-requests",
+                "2",
+                "--rate-per-second",
+                "100",
+            ],
+            None,
+        ),
+    ] {
+        let directory = TempDir::new();
+        let suite = directory.generate(&two_operation_contract());
+        let server = Server::start(|_| Response::json(200, json!({"status":"ok"})));
+        let mut command = vec!["suite", "run", &suite];
+        for argument in arguments {
+            command.push(argument);
+            if *argument == BASE {
+                command.push(&server.url);
+            }
+        }
+        let preview = run(&directory.0, &command);
+        assert_exit(&preview, true);
+        let report: Value = serde_json::from_slice(&preview.stdout).unwrap();
+        assert_eq!(report["ready"], refusal.is_none(), "{arguments:?}");
+        assert_eq!(report["refusal"], json!(refusal), "{arguments:?}");
+        command.push("--execute");
+        let execution = run(&directory.0, &command);
+        assert_exit(&execution, refusal.is_none());
+        if let Some(text) = refusal {
+            assert_eq!(
+                String::from_utf8_lossy(&execution.stderr),
+                format!("Suite preflight failed: {text}\n")
+            );
+        }
+        let requests = if refusal.is_none() { 2 } else { 0 };
+        assert_eq!(server.finish().len(), requests, "{arguments:?}");
+    }
+}
+
+/// A run that is refused as a whole reads no credential. Nobody writes to this
+/// pipe, so a command that opened it would hang until `run_env` stops it.
+#[test]
+#[cfg(unix)]
+fn a_run_refused_as_a_whole_reads_no_credential() {
+    let directory = TempDir::new();
+    let suite = directory.generate(&widget_contract(true));
+    let pipe = directory.path("token");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let output = run_env(
+        &directory.0,
+        &[
+            "suite",
+            "run",
+            &suite,
+            "--base-url",
+            "http://127.0.0.1:9",
+            "--fixture",
+            "getWidget.path.id=w_001",
+            "--auth-env",
+            "bearer=RUSTA_SUITE_TOKEN",
+            "--execute",
+        ],
+        &[("RUSTA_SUITE_TOKEN_FILE", &pipe)],
+    );
+    assert_exit(&output, false);
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "Suite preflight failed: execution requires at least one --operation\n"
+    );
+}
+
 #[test]
 fn selected_request_budget_is_enforced_before_any_request() {
     let directory = TempDir::new();
@@ -2186,6 +2295,8 @@ fn cookie_environment_names_are_validated_without_echoing_them_or_loading_secret
         assert_exit(&preview, true);
         let report: Value = serde_json::from_slice(&preview.stdout).unwrap();
         assert_eq!(report["ready"], false);
+        // Nothing is wrong with the command as a whole; the operation has its own reasons.
+        assert_eq!(report.get("refusal"), Some(&Value::Null));
         assert!(!String::from_utf8_lossy(&preview.stdout).contains(&variable));
         assert!(!String::from_utf8_lossy(&preview.stderr).contains(&variable));
         let output = run_cookie_suite(

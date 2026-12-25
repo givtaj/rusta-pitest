@@ -93,14 +93,21 @@ pub async fn run(options: RunOptions) -> Result<Value, String> {
         validate_base(base)?;
     }
     let selected = selection(&suite, &options.operations)?;
-    if options.execute && options.base_url.is_none() {
-        return Err("execution requires an explicit --base-url".into());
-    }
-    if options.execute && options.operations.is_empty() {
-        return Err("execution requires at least one --operation".into());
-    }
-    if options.execute && selected.len() > options.max_requests as usize {
-        return Err("selected operations exceed --max-requests".into());
+    // Why the whole run would not start, whatever its cases say. An execution
+    // ends with this sentence and a preview reports it.
+    let refusal = if options.base_url.is_none() {
+        Some("execution requires an explicit --base-url")
+    } else if options.operations.is_empty() {
+        Some("execution requires at least one --operation")
+    } else if selected.len() > options.max_requests as usize {
+        Some("selected operations exceed --max-requests")
+    } else {
+        None
+    };
+    if options.execute
+        && let Some(refusal) = refusal
+    {
+        return Err(refusal.into());
     }
     let client = Client::builder()
         .http1_only()
@@ -169,7 +176,8 @@ pub async fn run(options: RunOptions) -> Result<Value, String> {
         "mode": if options.execute { "execute" } else { "preview" },
         "executed": options.execute,
         "passed": options.execute.then_some(failed == 0 && passed > 0),
-        "ready": blocked == 0 && !selected.is_empty(),
+        "ready": refusal.is_none() && blocked == 0,
+        "refusal": refusal,
         "suite_digest": digest,
         "contract_digest": contract_digest,
         "source_digest": suite.source.sha256,
