@@ -1352,7 +1352,7 @@ fn actor_fixture_preview_is_private_and_needs_no_environment() {
 fn report_check_preview_needs_no_fixtures_and_sends_no_requests() {
     let temp = Temp::new();
     let server = Server::new();
-    for selected in [false, true] {
+    for (selected, required) in [(false, false), (true, false), (true, true)] {
         let mut run = command(&temp, &actor_fixture_plan(), None);
         run.args([
             "--base-url",
@@ -1370,19 +1370,23 @@ fn report_check_preview_needs_no_fixtures_and_sends_no_requests() {
         if selected {
             run.args(["--report-check", "b/read"]);
         }
+        if required {
+            run.arg("--require-checks");
+        }
         let output = run.output().unwrap();
         assert_fixture_redacted(&output, "");
         let r = report(output, true);
         assert_eq!(r["executed"], false);
         assert_eq!(r["runtime_secrets_loaded"], false);
         if selected {
-            assert_eq!(
-                r["check_verdict"],
-                json!({
-                    "verdict":"preview",
-                    "checks":[{"actor":"b","operation":"read","verdict":"preview","matched":0,"mismatched":0}]
-                })
-            );
+            let mut expected = json!({
+                "verdict":"preview",
+                "checks":[{"actor":"b","operation":"read","verdict":"preview","matched":0,"mismatched":0}]
+            });
+            if required {
+                expected["required"] = json!(true);
+            }
+            assert_eq!(r["check_verdict"], expected);
         } else {
             assert!(r.get("check_verdict").is_none());
         }
@@ -1391,7 +1395,7 @@ fn report_check_preview_needs_no_fixtures_and_sends_no_requests() {
 }
 
 #[test]
-fn report_check_counts_evaluated_attempts_independently_of_capture_and_exit() {
+fn report_check_counts_evaluated_attempts_and_changes_the_exit_only_when_required() {
     let [alice, bob] = &FIXTURE_ACTORS;
     for (a_verdict, b_verdict, overall, allow_errors, retained, exit) in [
         ("pass", "pass", "pass", false, 0, 0),
@@ -1415,7 +1419,12 @@ fn report_check_counts_evaluated_attempts_independently_of_capture_and_exit() {
                 "actors":["b"],"max_in_flight":1,"sequence":[{"request":"gate"},{"request":"read"}]
             });
         }
-        for selected in [false, true] {
+        for (selected, required) in [(false, false), (true, false), (true, true)] {
+            let exit = if required && overall != "pass" {
+                1
+            } else {
+                exit
+            };
             let server = Server::new();
             let mut run = command(&temp, &p, Some(&server));
             run.envs(alice.bindings()).envs(bob.bindings());
@@ -1425,11 +1434,15 @@ fn report_check_counts_evaluated_attempts_independently_of_capture_and_exit() {
             if selected {
                 run.args(["--report-check", "a/read", "--report-check", "b/read"]);
             }
+            if required {
+                run.arg("--require-checks");
+            }
             let output = run.output().unwrap();
             assert_fixture_redacted(&output, "");
             assert_eq!(output.status.code(), Some(exit));
             let r = report(output, exit == 0);
             assert_eq!(r["passed"], exit == 0);
+            assert_eq!(r["verdict"], if exit == 0 { "pass" } else { "fail" });
             assert_eq!(r["evidence"]["captured_records"], retained);
             assert_eq!(r["evidence"]["complete"], false);
             assert_eq!(
@@ -1442,6 +1455,10 @@ fn report_check_counts_evaluated_attempts_independently_of_capture_and_exit() {
             }
             let verdict = &r["check_verdict"];
             assert_eq!(verdict["verdict"], overall);
+            assert_eq!(
+                verdict.get("required"),
+                required.then_some(&Value::Bool(true))
+            );
             let checks = verdict["checks"].as_array().unwrap();
             assert_eq!(checks.len(), 2);
             for (actor, expected) in [(alice.id, a_verdict), (bob.id, b_verdict)] {
@@ -1456,6 +1473,20 @@ fn report_check_counts_evaluated_attempts_independently_of_capture_and_exit() {
             }
         }
     }
+}
+
+#[test]
+fn require_checks_without_a_report_check_is_refused() {
+    let temp = Temp::new();
+    let server = Server::new();
+    let mut run = command(&temp, &plan(), Some(&server));
+    let output = run.arg("--require-checks").output().unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("--report-check"),
+        "{output:?}"
+    );
+    assert!(server.seen().is_empty());
 }
 
 #[test]

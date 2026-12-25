@@ -526,14 +526,15 @@ load generator on this machine, not the target. Executed workload and capacity r
 
 | `verdict` | `passed` | Exit code | Meaning |
 | --- | --- | --- | --- |
-| `pass` | `true` | `0` | The run met every rule above. |
+| `pass` | `true` | `0` | The run met every rule above and, with `--require-checks`, every selected check passed. |
 | `fail` | `false` | `1` | The target failed, or the run failed for a reason other than generator losses. |
 | `inconclusive` | `false` | `3` | Only `scheduler_late` losses kept the run from passing. The target was not judged. |
 | `preview` | `null` | `0` | Nothing was sent. |
 
 A report that cannot be saved with `--output` still exits `1`, whatever its
 verdict. The top-level `verdict` is separate from `check_verdict.verdict`,
-which `--report-check` adds and which keeps its own values. Scripts that treat
+which `--report-check` adds and which keeps its own values. Only with
+`--require-checks` does the run depend on it. Scripts that treat
 any nonzero exit as a failure need no change. Scripts that test for exit code
 `1` exactly should also handle `3`.
 
@@ -550,7 +551,8 @@ late offers does not fail the target. Any other target failure makes the run
 `capacity` or `actor_busy` offer (a refusal while that group's generator was
 on schedule), a cancelled request, or an exceeded latency maximum, including
 `start_lag_p95_ms` and `scheduled_p95_ms`. Interrupted, cancelled, and
-setup-failed runs still `fail`.
+setup-failed runs still `fail`. These are the rules without `--require-checks`,
+which [adds one for the selected checks](#fail-the-run-unless-the-checks-pass).
 
 Workload reports also include `generator.limited` and
 `generator.scheduler_late_unsent`. A run that passes because an `unsent_rate`
@@ -583,7 +585,9 @@ capture. An interrupted run also sets top-level `interrupted: true`; even a
 fully retained prefix is not a complete uninterrupted run. Abrupt termination
 or failure to publish the report can still prevent an artifact from being saved.
 
-### Report a verdict for required field checks
+<a id="report-a-verdict-for-required-field-checks"></a>
+
+### Report a verdict for selected field checks
 
 From alpha.11, `workload run --report-check ACTOR/OPERATION`
 adds `check_verdict` to the workload JSON on stdout and in `--output`.
@@ -597,9 +601,9 @@ cargo run --locked -- workload run examples/actor-fixtures.json --report-check r
 ```
 
 For execution, add the same selection to your usual reviewed `--execute`
-command with its explicit base URL and operation allowlist. The selection only
-requests reporting. It sends no additional requests. Without the option,
-the report omits `check_verdict`.
+command with its explicit base URL and operation allowlist. On its own, the
+selection only requests reporting. It sends no additional requests. Without the
+option, the report omits `check_verdict`.
 
 | Verdict | Meaning for the selected pairs |
 |---|---|
@@ -614,9 +618,40 @@ by actor ID and operation ID. Each row has `actor`, `operation`, `verdict`,
 field assertions. Setup, unsent requests, and failures before field evaluation
 (such as a rejected status or invalid schema) contribute zero evaluations.
 Counters include measured attempts even when detailed trace records are dropped.
-The existing top-level `passed` and CLI exit status still follow the workload's
-thresholds and execution rules. A budgeted run can exit 0 with a field verdict
-of `fail` or `unmeasured`.
+Without `--require-checks`, the top-level `passed` and CLI exit status follow
+only the workload's thresholds and execution rules. A budgeted run can then
+exit 0 with a field verdict of `fail` or `unmeasured`.
+
+### Fail the run unless the checks pass
+
+After alpha.14, add `--require-checks` to use the selected checks as a gate,
+for example in CI. It needs at least one `--report-check`. This command uses the
+loopback fixture and the variables from
+[Private actor fixtures](#private-actor-fixtures).
+
+```sh
+cargo run --locked -- workload run examples/actor-fixtures.json \
+  --execute --base-url http://127.0.0.1:8001 --operation read \
+  --report-check reader/read --require-checks
+```
+
+The run now passes only if it meets the workload's own rules and every selected
+pair has the verdict `pass`. This matters for plans whose thresholds allow
+failed or unsent requests. This plan has no thresholds, so a mismatch fails it
+even without the option.
+
+A pair with a mismatch makes the run `fail` with exit code `1`, even if the
+generator lost offers. An unmeasured pair does the same, with one exception: the
+run is `inconclusive` and exits `3` if every offer of the pair was lost to
+`scheduler_late` and nothing else makes the run `fail`.
+
+If only a check fails the run, every threshold still shows `"passed": true`. The
+reason is in `check_verdict`, which gets `"required": true` with the option,
+also in a preview. A preview still has `passed: null` and exits `0`.
+
+A pair that the plan never offers stays unmeasured and fails every run. Requests
+and actors [rotate together](#scheduling-and-bounds): in a group with two of
+each, an actor only ever gets one of the two requests.
 
 ## Capacity sweeps
 

@@ -111,9 +111,13 @@ pub struct WorkloadOptions {
     /// Select every request used by the plan, including setup; repeat as needed
     #[arg(long = "operation")]
     pub operations: Vec<String>,
-    /// Report this pair's field assertions. Repeat for more pairs. Normal workload exit rules apply.
+    /// Report this pair's field assertions. Repeat for more pairs. Normal workload
+    /// exit rules apply unless you add --require-checks.
     #[arg(long = "report-check", value_name = "ACTOR/OPERATION")]
     pub report_checks: Vec<String>,
+    /// Fail the run unless every --report-check passes
+    #[arg(long, requires = "report_checks")]
+    pub require_checks: bool,
     /// Permit selected POST/PUT/PATCH/DELETE operations after reviewing their bodies
     #[arg(long)]
     pub allow_writes: bool,

@@ -371,6 +371,7 @@ async fn run_workload(
         base_url: options.base_url,
         operations: options.operations,
         report_checks: options.report_checks,
+        require_checks: options.require_checks,
         allow_writes: options.allow_writes,
         run_id: stamp.id.clone(),
     })

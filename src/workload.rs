@@ -50,6 +50,7 @@ pub struct Options {
     pub base_url: Option<Url>,
     pub operations: Vec<String>,
     pub report_checks: Vec<String>,
+    pub require_checks: bool,
     pub allow_writes: bool,
     /// Names the run in its report and the command's final summary line.
     pub run_id: String,
@@ -512,6 +513,7 @@ impl Recorder {
             let counts = &mut self.series(request, &active.group, &active.phase).counts;
             counts.unsent += 1;
             *counts.reasons.entry(reason.into()).or_default() += 1;
+            self.checks.record(&active.actor, request, reason);
             self.unsent_event(active, step, reason);
         }
     }
@@ -531,6 +533,8 @@ impl Recorder {
 
     /// Account future arrivals without building one object per planned request.
     /// Return the number of event objects constructed, for bounded-work tests.
+    /// Selected checks don't count them: only a stopped run has arrivals left,
+    /// and it fails whatever its checks say.
     fn bulk_unsent(&mut self, plan: &Plan, cursor: &mut Cursor, reason: &str) -> u64 {
         let group = &plan.groups[&cursor.group];
         let remaining = cursor.total - cursor.next;
@@ -576,8 +580,11 @@ impl Recorder {
     }
 
     fn finish(&mut self, active: &Active, outcome: &Outcome, started: Instant, finished: Instant) {
-        self.checks
-            .record(&active.actor, &active.steps[active.step].request, outcome);
+        self.checks.record(
+            &active.actor,
+            &active.steps[active.step].request,
+            outcome.reason,
+        );
         let metrics = self.series(
             &active.steps[active.step].request,
             &active.group,
@@ -1566,6 +1573,7 @@ fn direct_plan(direct: Direct) -> Result<(Plan, Options), String> {
         base_url: Some(direct.base_url),
         operations: vec![ID.to_owned()],
         report_checks: Vec::new(),
+        require_checks: false,
         allow_writes: direct.allow_writes,
         run_id: direct.run_id,
     };
@@ -1578,7 +1586,7 @@ async fn run_with_executor(options: Options, executor: Executor) -> Result<Value
 
 async fn run_plan(plan: Plan, options: Options, executor: Executor) -> Result<Value, String> {
     validate(&plan)?;
-    let checks = ReportChecks::select(&plan, &options.report_checks)?;
+    let checks = ReportChecks::select(&plan, &options.report_checks, options.require_checks)?;
     let prepared = prepare(&plan, &options)?;
     let required: BTreeSet<_> = required_pairs(&plan)
         .into_iter()
@@ -1671,7 +1679,8 @@ async fn run_plan(plan: Plan, options: Options, executor: Executor) -> Result<Va
         && aggregate.counts.started > 0
         && aggregate.counts.cancelled == 0
         && failures_allowed
-        && thresholds_passed;
+        && thresholds_passed
+        && recorder.checks.met(false);
     let generator_late = aggregate
         .counts
         .reasons
@@ -1691,6 +1700,7 @@ async fn run_plan(plan: Plan, options: Options, executor: Executor) -> Result<Va
                 .thresholds
                 .iter()
                 .all(|threshold| target_meets(threshold, &recorder.metrics, &sent))
+            && recorder.checks.met(true)
     };
     let verdict = run_verdict(passed, generator_late, target_passed);
     let series:Vec<_>=recorder.metrics.iter().map(|((request,group,phase),metrics)|json!({"request":request,"group":group,"phase":phase,"metrics":metrics.json()})).collect();
@@ -2442,6 +2452,7 @@ mod tests {
                         base_url: Some(Url::parse("http://127.0.0.1:1").unwrap()),
                         operations: vec!["read".into()],
                         report_checks: vec![],
+                        require_checks: false,
                         allow_writes: false,
                         run_id: "run-unit-test".into(),
                     };
@@ -2521,6 +2532,21 @@ mod tests {
                 status: Some(500),
                 reason: "unexpected_status",
                 response_complete: true,
+            }
+        })
+    }
+
+    /// A complete response whose fields are not the expected ones.
+    fn mismatching_http(
+        group: String,
+        client: Client,
+        request: Arc<PreparedRequest>,
+    ) -> ExecuteFuture {
+        Box::pin(async move {
+            Outcome {
+                status: Some(200),
+                reason: workload_http::FIELD_MISMATCH,
+                ..failing_http(group, client, request).await
             }
         })
     }
@@ -3363,7 +3389,7 @@ mod tests {
             (fake_http as Executor, "inconclusive"),
             (failing_http as Executor, "fail"),
         ] {
-            let report = run_with_late_start(minimal_value(), executor).await;
+            let report = run_with_late_start(options(minimal_value()), executor).await;
             let late = report["counts"]["reasons"]["scheduler_late"]
                 .as_u64()
                 .unwrap();
@@ -3377,8 +3403,7 @@ mod tests {
 
     /// Runs a plan whose first offers are late: the paused clock jumps 350 ms
     /// before the dispatcher wakes for them.
-    async fn run_with_late_start(value: Value, executor: Executor) -> Value {
-        let options = options(value);
+    async fn run_with_late_start(options: Options, executor: Executor) -> Value {
         let path = options.plan.clone();
         let handle = tokio::spawn(run_with_executor(options, executor));
         tokio::task::yield_now().await;
@@ -3436,7 +3461,7 @@ mod tests {
                 value["phases"][0]["rates"] = json!({"bulk":10});
             }
             value["thresholds"] = json!([threshold]);
-            let report = run_with_late_start(value, executor).await;
+            let report = run_with_late_start(options(value), executor).await;
             let reasons = &report["counts"]["reasons"];
             assert_eq!(reasons["scheduler_late"], 3, "{reasons}");
             if group == "bulk" {
@@ -3452,11 +3477,104 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_required_check_is_excused_only_if_all_its_own_offers_were_late() {
+        // A group's first offer is sent on time, and its other two are late.
+        let sequence = json!([{"request":"read"},{"request":"list"}]);
+        let cases: [(Executor, Value, &str, &str); 7] = [
+            // The target was never asked for the list, only for a read.
+            (
+                fake_http,
+                json!({"actors":["a"],"requests":["read","list"]}),
+                "a/list",
+                "inconclusive",
+            ),
+            // It rejected actor b, and never heard from actor a.
+            (
+                failing_http,
+                json!({"actors":["b","a"],"sequence":sequence}),
+                "a/list",
+                "inconclusive",
+            ),
+            // It rejected actor a. Later offers of the same check were late.
+            (
+                failing_http,
+                json!({"actors":["a"],"requests":["read"]}),
+                "a/read",
+                "fail",
+            ),
+            // The same, but the late offers are those of other actors.
+            (
+                failing_http,
+                json!({"actors":["a","b","c"],"requests":["read"]}),
+                "a/read",
+                "fail",
+            ),
+            // It failed the first step, so the second one was not sent.
+            (
+                failing_http,
+                json!({"actors":["a"],"sequence":sequence}),
+                "a/list",
+                "fail",
+            ),
+            // A mismatch fails the run, however many other offers were late.
+            (
+                mismatching_http,
+                json!({"actors":["a"],"requests":["read"]}),
+                "a/read",
+                "fail",
+            ),
+            // The plan never offers this pair, so nothing late could measure it.
+            (
+                fake_http,
+                json!({"actors":["a","b"],"requests":["read","list"]}),
+                "a/list",
+                "fail",
+            ),
+        ];
+        for (executor, group, check, verdict) in cases {
+            let mut value = minimal_value();
+            // Field checks need a fixture. Cargo sets this variable for every
+            // test it runs, and a version's major number is valid JSON.
+            let actor =
+                json!({"fixtures":{"id":{"env":"CARGO_PKG_VERSION_MAJOR","type":"integer"}}});
+            value["actors"] = json!({"a":actor,"b":actor,"c":actor});
+            value["requests"]["read"]["expect_fields"] =
+                json!([{"pointer":"/id","equals":{"fixture":"id"}}]);
+            value["requests"]["list"] = value["requests"]["read"].clone();
+            value["groups"]["load"] = group;
+            value["groups"]["load"]["max_in_flight"] = json!(1);
+            value["phases"][0]["duration_ms"] = json!(300);
+            value["thresholds"] =
+                json!([{"metric":"error_rate","maximum":1},{"metric":"unsent_rate","maximum":1}]);
+            // The thresholds allow every loss, so the same run passes when the
+            // check is only reported.
+            for (require_checks, verdict) in [(false, "pass"), (true, verdict)] {
+                let mut options = options(value.clone());
+                options.operations.push("list".into());
+                options.report_checks = vec![check.into()];
+                options.require_checks = require_checks;
+                let report = run_with_late_start(options, executor).await;
+                assert_eq!(
+                    (
+                        &report["counts"]["started"],
+                        &report["passed"],
+                        &report["verdict"]
+                    ),
+                    (&json!(1), &json!(verdict == "pass"), &json!(verdict)),
+                    "{check} in {}: {}",
+                    value["groups"]["load"],
+                    report["check_verdict"]
+                );
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_late_sequence_loses_every_child_to_the_generator() {
         let mut value = minimal_value();
         value["groups"]["load"] = json!({"actors":["a"],"max_in_flight":1,
             "sequence":[{"request":"read"},{"request":"read"}]});
-        let report = run_with_late_start(value, fake_http).await;
+        let report = run_with_late_start(options(value), fake_http).await;
         let late_sequences = report["sequence_counts"]["unsent"].as_u64().unwrap();
         assert!(late_sequences >= 3);
         assert_eq!(
