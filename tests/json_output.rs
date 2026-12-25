@@ -648,7 +648,7 @@ fn nonwritable_output_parent_fails_before_sending_requests() {
 fn wizard_only_creates_the_report_after_confirmation() {
     let directory = TempDir::new();
     let server = Server::start(|_, stream| respond(stream, 200));
-    for confirmation in ["n\n", "q\n", ""] {
+    for confirmation in ["n\n", "q\n", "\n", ""] {
         let input = format!("3\n{}\n\n\n\n{confirmation}", server.url);
         let output = run(&directory.0, &["wizard", "--output", "result.json"], &input);
         assert_exit(&output, 0);

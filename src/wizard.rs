@@ -208,7 +208,10 @@ fn configure(out: &mut impl Write) -> Result<Request, PromptError> {
         writeln!(out, "  Query: present (redacted)")?;
     }
     if let Some(duration_secs) = duration_secs {
-        writeln!(out, "  Duration: {duration_secs} seconds")?;
+        writeln!(
+            out,
+            "  Requests: as many as possible for {duration_secs} seconds"
+        )?;
         writeln!(out, "  Concurrency: {concurrency}")?;
     } else {
         writeln!(out, "  Requests: {requests}")?;
@@ -229,19 +232,7 @@ fn configure(out: &mut impl Write) -> Result<Request, PromptError> {
     } else if method == Method::POST {
         writeln!(out, "  Body: empty")?;
     }
-    let default_confirmation = if method == Method::POST { "n" } else { "y" };
-    let confirmed = ask(out, "Run? (y/n)", Some(default_confirmation), |input| {
-        if input.eq_ignore_ascii_case("y") || input.eq_ignore_ascii_case("yes") {
-            Ok(true)
-        } else if input.eq_ignore_ascii_case("n") || input.eq_ignore_ascii_case("no") {
-            Ok(false)
-        } else {
-            Err("Enter y to run or n to cancel.".into())
-        }
-    })?;
-    if !confirmed {
-        return Err(PromptError::Cancelled);
-    }
+    confirm(out)?;
 
     writeln!(out, "\nRunning…\n")?;
     Ok(Request::Http(method, options, json))
@@ -378,7 +369,7 @@ fn configure_sleepapi(out: &mut impl Write) -> Result<Request, PromptError> {
     if let Some(seconds) = duration_secs {
         writeln!(
             out,
-            "  Duration: {seconds} seconds per endpoint (four sequential windows, plus in-flight completion)"
+            "  Requests: as many as possible for {seconds} seconds per endpoint (four sequential windows, plus in-flight completion)"
         )?;
     } else {
         writeln!(
@@ -399,16 +390,7 @@ fn configure_sleepapi(out: &mut impl Write) -> Result<Request, PromptError> {
         out,
         "  Status checks only; no automatic retries or error-body assertions."
     )?;
-    let confirmed = ask(out, "Run? (y/n)", Some("y"), |input| {
-        match input.to_ascii_lowercase().as_str() {
-            "y" | "yes" => Ok(true),
-            "n" | "no" => Ok(false),
-            _ => Err("Enter y to run or n to cancel.".into()),
-        }
-    })?;
-    if !confirmed {
-        return Err(PromptError::Cancelled);
-    }
+    confirm(out)?;
     Ok(Request::Profile(ProfileOptions {
         profile: ProfileName::Sleepapi,
         base_url,
@@ -423,6 +405,23 @@ fn configure_sleepapi(out: &mut impl Write) -> Result<Request, PromptError> {
         dry_run: false,
         validate_contract: false,
     }))
+}
+
+/// The last question before a run. An empty answer means no, so that one Enter
+/// too many never sends requests.
+fn confirm(out: &mut impl Write) -> Result<(), PromptError> {
+    let confirmed = ask(out, "Run? (y/n)", Some("n"), |input| {
+        match input.to_ascii_lowercase().as_str() {
+            "y" | "yes" => Ok(true),
+            "n" | "no" => Ok(false),
+            _ => Err("Enter y to run or n to cancel.".into()),
+        }
+    })?;
+    if confirmed {
+        Ok(())
+    } else {
+        Err(PromptError::Cancelled)
+    }
 }
 
 fn positive(input: &str, max: u32) -> Result<u32, String> {
