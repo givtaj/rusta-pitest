@@ -1,0 +1,474 @@
+{
+  "cases": [
+    {
+      "blockers": [
+        "parameter location, type or serialization is unsupported"
+      ],
+      "body": null,
+      "id": "GET /cookie",
+      "method": "GET",
+      "parameters": [],
+      "path": "/cookie",
+      "responses": {
+        "204": {
+          "description": "OK"
+        }
+      },
+      "security": [
+        {
+          "key": []
+        }
+      ]
+    },
+    {
+      "blockers": [
+        "response media type is unsupported; MVP supports JSON and bodyless responses"
+      ],
+      "body": null,
+      "id": "GET /events",
+      "method": "GET",
+      "parameters": [],
+      "path": "/events",
+      "responses": {
+        "200": {
+          "content": {
+            "text/event-stream": {}
+          },
+          "description": "OK"
+        }
+      },
+      "security": [
+        {
+          "key": []
+        }
+      ]
+    },
+    {
+      "blockers": [
+        "response reference is unresolved or external"
+      ],
+      "body": null,
+      "id": "GET /outside",
+      "method": "GET",
+      "parameters": [],
+      "path": "/outside",
+      "responses": {
+        "200": {
+          "$ref": "https://example.test/responses/Widget"
+        }
+      },
+      "security": [
+        {
+          "key": []
+        }
+      ]
+    },
+    {
+      "blockers": [],
+      "body": null,
+      "id": "GET /shared",
+      "method": "GET",
+      "parameters": [],
+      "path": "/shared",
+      "responses": {
+        "200": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Widget"
+              }
+            }
+          },
+          "description": "OK"
+        }
+      },
+      "security": [
+        {
+          "key": []
+        }
+      ]
+    },
+    {
+      "blockers": [
+        "response requires a description"
+      ],
+      "body": null,
+      "id": "GET /undescribed",
+      "method": "GET",
+      "parameters": [],
+      "path": "/undescribed",
+      "responses": {
+        "200": {}
+      },
+      "security": [
+        {
+          "key": []
+        }
+      ]
+    },
+    {
+      "blockers": [],
+      "body": null,
+      "id": "listWidgets",
+      "method": "GET",
+      "parameters": [
+        {
+          "explode": false,
+          "fixture": null,
+          "location": "header",
+          "name": "X-Trace",
+          "required": false,
+          "schema": {
+            "type": "string"
+          },
+          "style": "simple",
+          "value": null
+        },
+        {
+          "explode": true,
+          "fixture": null,
+          "location": "query",
+          "name": "tag",
+          "required": true,
+          "schema": {
+            "items": {
+              "enum": [
+                "a",
+                "b"
+              ]
+            },
+            "type": "array"
+          },
+          "style": "form",
+          "value": [
+            "a"
+          ]
+        }
+      ],
+      "path": "/widgets",
+      "responses": {
+        "200": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "items": {
+                  "$ref": "#/components/schemas/Widget"
+                },
+                "type": "array"
+              }
+            }
+          },
+          "description": "All widgets",
+          "headers": {
+            "X-Count": {
+              "schema": {
+                "type": "integer"
+              }
+            }
+          }
+        }
+      },
+      "security": [
+        {
+          "key": []
+        }
+      ]
+    },
+    {
+      "blockers": [
+        "operation execution is restricted to selected GET/HEAD cases"
+      ],
+      "body": {
+        "id": "x"
+      },
+      "id": "createWidget",
+      "method": "POST",
+      "parameters": [],
+      "path": "/widgets",
+      "responses": {
+        "201": {
+          "description": "Created"
+        }
+      },
+      "security": [
+        {
+          "key": []
+        }
+      ]
+    },
+    {
+      "blockers": [],
+      "body": null,
+      "id": "getWidget",
+      "method": "GET",
+      "parameters": [
+        {
+          "explode": false,
+          "fixture": "getWidget.path.id",
+          "location": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "style": "simple",
+          "value": null
+        }
+      ],
+      "path": "/widgets/{id}",
+      "responses": {
+        "200": {
+          "$ref": "#/components/responses/Widget"
+        },
+        "404": {
+          "description": "Not found"
+        }
+      },
+      "security": [
+        {
+          "session": []
+        }
+      ]
+    }
+  ],
+  "contract": {
+    "components": {
+      "pathItems": {
+        "Shared": {
+          "get": {
+            "responses": {
+              "200": {
+                "content": {
+                  "application/json": {
+                    "schema": {
+                      "$ref": "#/components/schemas/Widget"
+                    }
+                  }
+                },
+                "description": "OK"
+              }
+            }
+          }
+        }
+      },
+      "responses": {
+        "Widget": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Widget"
+              }
+            }
+          },
+          "description": "One widget"
+        }
+      },
+      "schemas": {
+        "Widget": {
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "next": {
+              "$ref": "#/components/schemas/Widget"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "type": "object"
+        }
+      },
+      "securitySchemes": {
+        "key": {
+          "in": "header",
+          "name": "X-Key",
+          "type": "apiKey"
+        },
+        "session": {
+          "in": "cookie",
+          "name": "sid",
+          "type": "apiKey"
+        }
+      }
+    },
+    "info": {
+      "title": "Synthetic Widgets",
+      "version": "1"
+    },
+    "openapi": "3.1.0",
+    "paths": {
+      "/cookie": {
+        "get": {
+          "parameters": [
+            {
+              "in": "cookie",
+              "name": "c",
+              "schema": {
+                "type": "string"
+              }
+            }
+          ],
+          "responses": {
+            "204": {
+              "description": "OK"
+            }
+          }
+        }
+      },
+      "/events": {
+        "get": {
+          "responses": {
+            "200": {
+              "content": {
+                "text/event-stream": {}
+              },
+              "description": "OK"
+            }
+          }
+        }
+      },
+      "/outside": {
+        "get": {
+          "responses": {
+            "200": {
+              "$ref": "https://example.test/responses/Widget"
+            }
+          }
+        }
+      },
+      "/shared": {
+        "$ref": "#/components/pathItems/Shared"
+      },
+      "/undescribed": {
+        "get": {
+          "responses": {
+            "200": {}
+          }
+        }
+      },
+      "/widgets": {
+        "additionalOperations": {
+          "COPY": {
+            "responses": {
+              "200": {
+                "description": "Unknown to 3.1"
+              }
+            }
+          }
+        },
+        "get": {
+          "operationId": "listWidgets",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "tag",
+              "required": true,
+              "schema": {
+                "items": {
+                  "enum": [
+                    "a",
+                    "b"
+                  ]
+                },
+                "type": "array"
+              }
+            },
+            {
+              "in": "header",
+              "name": "X-Trace",
+              "schema": {
+                "type": "string"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "items": {
+                      "$ref": "#/components/schemas/Widget"
+                    },
+                    "type": "array"
+                  }
+                }
+              },
+              "description": "All widgets",
+              "headers": {
+                "X-Count": {
+                  "schema": {
+                    "type": "integer"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "post": {
+          "operationId": "createWidget",
+          "requestBody": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Widget"
+                }
+              }
+            }
+          },
+          "responses": {
+            "201": {
+              "description": "Created"
+            }
+          }
+        },
+        "query": {
+          "operationId": "searchWidgets",
+          "responses": {
+            "200": {
+              "description": "Unknown to 3.1"
+            }
+          }
+        }
+      },
+      "/widgets/{id}": {
+        "get": {
+          "operationId": "getWidget",
+          "responses": {
+            "200": {
+              "$ref": "#/components/responses/Widget"
+            },
+            "404": {
+              "description": "Not found"
+            }
+          },
+          "security": [
+            {
+              "session": []
+            }
+          ]
+        },
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "security": [
+      {
+        "key": []
+      }
+    ]
+  },
+  "source": {
+    "openapi_version": "3.1.0",
+    "sha256": "3e4f95fbd108aea4090d2ab732a783e9ff756184b224ea3041a2571984ae9d6f"
+  },
+  "suite_version": 1
+}

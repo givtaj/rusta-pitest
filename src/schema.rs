@@ -49,15 +49,13 @@ pub fn compile(contract: &Value, schema: &Value) -> Result<Validator, String> {
         .map_err(|_| "invalid or unsupported JSON Schema".into())
 }
 
-/// The OpenAPI 3.1 and 3.2 dialects differ only in annotations. The 3.2 URI
-/// ends in the date of its publication.
+/// The OpenAPI dialects add only annotations to JSON Schema 2020-12. Their URIs
+/// end in `base` or in the date of publication.
 pub fn supported_dialect(value: &Value) -> bool {
     value.as_str().is_some_and(|uri| {
-        matches!(
-            uri,
-            "https://json-schema.org/draft/2020-12/schema"
-                | "https://spec.openapis.org/oas/3.1/dialect/base"
-        ) || uri.starts_with("https://spec.openapis.org/oas/3.2/dialect/")
+        uri == "https://json-schema.org/draft/2020-12/schema"
+            || uri.starts_with("https://spec.openapis.org/oas/3.1/dialect/")
+            || uri.starts_with("https://spec.openapis.org/oas/3.2/dialect/")
     })
 }
 
@@ -637,6 +635,20 @@ mod tests {
             .is_err()
         );
         assert!(compile(&json!({}), &json!({"$id":"https://example.test/schema"})).is_err());
+    }
+
+    #[test]
+    fn every_published_openapi_dialect_is_supported() {
+        for dialect in [
+            "https://json-schema.org/draft/2020-12/schema",
+            "https://spec.openapis.org/oas/3.1/dialect/base",
+            "https://spec.openapis.org/oas/3.1/dialect/2024-11-10",
+            "https://spec.openapis.org/oas/3.2/dialect/2025-09-17",
+        ] {
+            let contract = json!({"jsonSchemaDialect":dialect});
+            let validator = compile(&contract, &json!({"$schema":dialect, "type":"string"}));
+            assert!(validator.is_ok(), "{dialect}");
+        }
     }
 
     #[test]

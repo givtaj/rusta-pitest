@@ -118,7 +118,7 @@ fn version(contract: &Value) -> Result<&str, String> {
     let version = contract
         .get("openapi")
         .and_then(Value::as_str)
-        .ok_or("expected an OpenAPI 3.1 or 3.2 document with an openapi version field")?;
+        .ok_or("expected an OpenAPI 3.1 or 3.2 document with a version such as 3.1.0 or 3.2.0 in its openapi field")?;
     if version.starts_with("3.0") {
         return Err("OpenAPI 3.0 is unsupported; have your tool write 3.1 or 3.2, or convert the contract (a new version number alone is not enough)".into());
     }
@@ -129,7 +129,7 @@ fn version(contract: &Value) -> Result<&str, String> {
     if patch
         .is_none_or(|patch| patch.is_empty() || !patch.bytes().all(|byte| byte.is_ascii_digit()))
     {
-        return Err("unsupported OpenAPI version; this importer supports 3.1 and 3.2".into());
+        return Err("unsupported OpenAPI version; this importer supports 3.1 and 3.2 with a patch number, such as 3.1.0 or 3.2.0".into());
     }
     Ok(version)
 }
@@ -158,9 +158,7 @@ fn operations<'a>(
             if Method::from_bytes(method.as_bytes()).is_err() {
                 return Err("additionalOperations keys must be valid HTTP methods".into());
             }
-            if method.eq_ignore_ascii_case("query")
-                || METHODS.iter().any(|name| method.eq_ignore_ascii_case(name))
-            {
+            if method == "QUERY" || METHODS.iter().any(|name| name.to_uppercase() == *method) {
                 return Err(
                     "additionalOperations must not repeat a method that has its own field".into(),
                 );
@@ -301,10 +299,15 @@ pub fn from_contract(contract: Value, source: Source) -> Result<Suite, String> {
                 if matches!(method.as_str(), "GET" | "HEAD") {
                     block(&mut case, "GET/HEAD request bodies are unsupported");
                 }
-                match schema::resolve(&contract, body) {
-                    Ok(body) => {
-                        if let Some(body_schema) = body.pointer("/content/application~1json/schema")
-                        {
+                let media = schema::resolve(&contract, body).and_then(|body| {
+                    let media = body
+                        .pointer("/content/application~1json")
+                        .unwrap_or(&Value::Null);
+                    schema::resolve(&contract, media)
+                });
+                match media {
+                    Ok(media) => {
+                        if let Some(body_schema) = media.get("schema") {
                             case.body = synthesize(&contract, body_schema);
                             if case.body.is_none() {
                                 block(&mut case, "cannot synthesize a supported JSON request body");
@@ -582,11 +585,36 @@ fn validate_security(contract: &Value, case: &mut Case) {
     }
 }
 
+const MEDIA_TYPE_FIELDS: [&str; 7] = [
+    "schema",
+    "itemSchema",
+    "example",
+    "examples",
+    "encoding",
+    "prefixEncoding",
+    "itemEncoding",
+];
+
+/// Whether a value is an object with no other fields than these. Another field
+/// means a reference to something else, often a schema, or a forgotten
+/// `schema:`, and the answer would go unchecked.
+fn has_only(value: &Value, fields: &[&str]) -> bool {
+    value.as_object().is_some_and(|object| {
+        object.keys().all(|key| {
+            // A resolved reference brings its own summary and description.
+            matches!(key.as_str(), "summary" | "description")
+                || key.starts_with("x-")
+                || fields.contains(&key.as_str())
+        })
+    })
+}
+
 fn validate_responses(contract: &Value, case: &mut Case) {
     let Some(responses) = case.responses.as_object() else {
         block(case, "operation responses must be an object");
         return;
     };
+    let is_3_2 = is_3_2(contract);
     let responses = responses.clone();
     let mut success = false;
     for (code, response) in responses {
@@ -609,8 +637,15 @@ fn validate_responses(contract: &Value, case: &mut Case) {
                 continue;
             }
         };
-        // 3.2 made the description optional.
-        if !is_3_2(contract) && !response.get("description").is_some_and(Value::is_string) {
+        if is_3_2 {
+            // 3.2 requires no description, so the fields must tell a response.
+            if !has_only(&response, &["headers", "content", "links"]) {
+                block(
+                    case,
+                    "response definition is invalid; check its fields and its reference",
+                );
+            }
+        } else if !response.get("description").is_some_and(Value::is_string) {
             block(case, "response requires a description");
         }
         if let Some(content) = response.get("content") {
@@ -619,6 +654,7 @@ fn validate_responses(contract: &Value, case: &mut Case) {
                 continue;
             };
             for (media_type, media) in content {
+                let by_reference = media.get("$ref").is_some();
                 let Ok(media) = schema::resolve(contract, media) else {
                     block(
                         case,
@@ -629,6 +665,14 @@ fn validate_responses(contract: &Value, case: &mut Case) {
                 if !media.is_object() {
                     block(case, "response media type definition must be an object");
                     continue;
+                }
+                // In 3.1, only what a reference leads to is held to its fields,
+                // so that older suites keep running.
+                if (is_3_2 || by_reference) && !has_only(&media, &MEDIA_TYPE_FIELDS) {
+                    block(
+                        case,
+                        "response media type definition is invalid; check its fields and its reference",
+                    );
                 }
                 if media_type != "application/json"
                     && !(media_type.starts_with("application/") && media_type.ends_with("+json"))
@@ -928,20 +972,39 @@ mod tests {
         ] {
             assert_eq!(
                 version(&json!({"openapi":refused})).unwrap_err(),
-                "unsupported OpenAPI version; this importer supports 3.1 and 3.2",
+                "unsupported OpenAPI version; this importer supports 3.1 and 3.2 with a patch number, such as 3.1.0 or 3.2.0",
                 "{refused}"
+            );
+        }
+        // YAML reads `openapi: 3.1` as a number.
+        for unread in [json!({"openapi":3.1}), json!({"swagger":"2.0"})] {
+            assert_eq!(
+                version(&unread).unwrap_err(),
+                "expected an OpenAPI 3.1 or 3.2 document with a version such as 3.1.0 or 3.2.0 in its openapi field"
             );
         }
     }
 
     #[test]
     fn additional_operations_need_a_valid_method_without_its_own_field() {
-        for method in ["", "TWO WORDS", "LINE\nBREAK", "POST", "get", "Query"] {
+        let generate = |method: &str| {
             let document = contract(json!({"/widgets":{"additionalOperations":{
                 method:{"responses":{"200":{}}}
             }}}));
-            let error = generate_as("3.2.0", document).unwrap_err();
+            generate_as("3.2.0", document)
+        };
+        for method in ["", "TWO WORDS", "LINE\nBREAK", "POST", "QUERY"] {
+            let error = generate(method).unwrap_err();
             assert!(error.starts_with("additionalOperations"), "{method:?}");
+        }
+        // The capitalization counts: `get` is a method of its own, and blocked.
+        for method in ["get", "post", "Query"] {
+            let case = generate(method).unwrap().cases.remove(0);
+            assert_eq!(case.method, method);
+            assert_eq!(
+                case.blockers,
+                ["operation execution is restricted to selected GET/HEAD cases"]
+            );
         }
     }
 
@@ -989,6 +1052,64 @@ mod tests {
             let blockers = &suite.cases[0].blockers;
             assert!(blockers.iter().any(|blocker| blocker == reason), "{reason}");
         }
+    }
+
+    #[test]
+    fn a_schema_in_the_place_of_an_answer_blocks_the_operation() {
+        let schema = json!({"$ref":"#/components/schemas/Widget"});
+        let response = "response definition is invalid; check its fields and its reference";
+        let media_type =
+            "response media type definition is invalid; check its fields and its reference";
+        for (version, definition, reason) in [
+            ("3.2.0", schema.clone(), response),
+            ("3.2.0", json!({"schema":schema}), response),
+            ("3.2.0", Value::Null, response),
+            (
+                "3.2.0",
+                json!({"content":{"application/json":schema}}),
+                media_type,
+            ),
+            (
+                "3.2.0",
+                json!({"content":{"application/json":{"type":"object"}}}),
+                media_type,
+            ),
+            (
+                "3.1.0",
+                json!({"description":"OK", "content":{"application/json":schema}}),
+                media_type,
+            ),
+        ] {
+            let mut document =
+                contract(json!({"/widgets":{"get":{"responses":{"200":definition}}}}));
+            document["components"] =
+                json!({"schemas":{"Widget":{"description":"A widget", "type":"object"}}});
+            let suite = generate_as(version, document).unwrap();
+            assert_eq!(suite.cases[0].blockers, [reason], "{version} {definition}");
+        }
+    }
+
+    #[test]
+    fn a_media_type_reference_is_followed_in_answers_and_request_bodies() {
+        let shared = json!({"application/json":{"$ref":"#/components/mediaTypes/Widget", "description":"Shared"}});
+        let mut document = contract(json!({"/widgets":{
+            "get":{"responses":{"200":{"$ref":"#/components/responses/Widget"}}},
+            "post":{"requestBody":{"content":shared}, "responses":{"201":{}}}
+        }}));
+        document["components"] = json!({
+            "mediaTypes":{"Widget":{
+                "schema":{"type":"object", "required":["name"], "properties":{"name":{"type":"string"}}},
+                "examples":{}, "encoding":{}, "x-note":1
+            }},
+            "responses":{"Widget":{"summary":"OK", "headers":{}, "content":shared, "links":{}, "x-note":1}}
+        });
+        let suite = generate_as("3.2.0", document).unwrap();
+        assert!(suite.cases[0].blockers.is_empty());
+        assert_eq!(suite.cases[1].body, Some(json!({"name":"x"})));
+        assert_eq!(
+            suite.cases[1].blockers,
+            ["operation execution is restricted to selected GET/HEAD cases"]
+        );
     }
 
     #[test]

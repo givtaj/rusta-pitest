@@ -448,6 +448,18 @@ fn openapi_3_2_operations_are_listed_and_a_referenced_media_type_is_checked() {
     }
 }
 
+/// alpha.13 wrote this suite, from a 3.1 contract. `suite run` refuses a suite
+/// when the importer makes other cases of its contract today.
+#[test]
+fn a_suite_written_by_alpha_13_is_still_accepted() {
+    let directory = TempDir::new();
+    let suite = directory.write(
+        "suite.json",
+        include_str!("fixtures/openapi/alpha-13.suite.json"),
+    );
+    assert_exit(&run(&directory.0, &["suite", "run", &suite]), true);
+}
+
 #[test]
 fn generation_from_url_only_fetches_the_contract() {
     let directory = TempDir::new();

@@ -36,8 +36,8 @@ The suite includes imported documentation and examples in its frozen contract;
 review that content before sharing the file. Runtime credentials never enter
 the generated suite. Generation does not copy credential examples into requests.
 
-The importer supports OpenAPI 3.1 and 3.2 with any patch number. Up to alpha.14
-it read only 3.1. Other versions receive an explicit error; see
+The importer supports OpenAPI 3.1 and 3.2 with any patch number. In alpha.14 and
+earlier it reads only 3.1. Other versions receive an explicit error; see
 [New parts of OpenAPI 3.2](#new-parts-of-openapi-32) and
 [OpenAPI 3.0](#openapi-30). These are supported-subset structural and semantic
 checks, not a claim to implement every OpenAPI validation rule. JSON/YAML
@@ -75,16 +75,24 @@ cargo run --locked -- suite run /tmp/widgets-large-budget.suite.json \
 
 | Part of a 3.2 contract | What happens |
 | --- | --- |
-| `query` and `additionalOperations` | Every operation is listed and blocked, like all methods but GET and HEAD. The keys of `additionalOperations` keep their capitalization. The contract is refused if a key is not a valid HTTP method or repeats a method that has its own field, such as `POST` or `post`. |
+| `query` and `additionalOperations` | Every operation is listed and blocked, like all methods but GET and HEAD. The keys of `additionalOperations` keep their capitalization. The contract is refused if a key is not a valid HTTP method or repeats a method that has its own field, such as `POST`. |
 | Response without a `description` | Accepted. A 3.1 contract still needs one. |
-| `$ref` to a media type in a response, usually in `components.mediaTypes` | Followed inside the contract, and its schema is checked. An unresolved or external one blocks the operation. |
+| `$ref` to a media type, usually in `components.mediaTypes` | Followed inside the contract, in responses and request bodies. An unresolved or external one blocks the operation. |
 | `itemSchema` in a response | Blocks the operation. |
 | Streams such as `text/event-stream` and `application/jsonl` | Block the operation, as in 3.1. |
+| `prefixEncoding` and `itemEncoding` | Belong to multipart media types, which block the operation, as in 3.1. |
 | Parameters with `in: querystring` or `style: cookie` | Block the operation. |
+| `allowReserved: true` on any parameter | Blocks the operation, as in 3.1. |
 | Security scheme named by a URI | Blocks the operation. |
-| References through `$self` | Count as external: they block the operation. In a path item or its shared parameters they refuse the whole contract, as any external reference does there. |
+| OAuth device flow and `oauth2MetadataUrl` | Block the operation, like all OAuth, unless the contract allows a supported scheme instead. |
+| References through `$self` | Count as external, like any reference out of the document. |
 | The 3.2 schema dialect | Accepted. It differs from the 3.1 dialect only in annotations. |
-| New names and notes on tags, servers, examples and XML | Kept in the suite's copy of the contract. They change no check. |
+| New names and notes on tags, servers, responses, examples and XML; `deprecated` on a security scheme; a discriminator with `defaultMapping` or without `propertyName` | Kept in the suite's copy of the contract. They change no check. |
+
+In a 3.2 contract, a response and its media types may have only the fields that
+OpenAPI defines for them. Any other field blocks the operation. It usually means
+that a `$ref` leads to a schema or that `schema:` is missing, and the answer
+would go unchecked.
 
 ### OpenAPI 3.0
 
