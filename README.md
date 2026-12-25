@@ -209,7 +209,8 @@ Execution requires `--execute`, an explicit `--base-url`, and selected
 `--operation` IDs. The initial runner permits GET/HEAD only, with fixture IDs
 and bearer/header API-key or cookie credentials bound at runtime. Writes and
 unsupported semantics remain visibly blocked. See [OpenAPI suites](docs/openapi-suites.md)
-for supported OpenAPI 3.1 inputs, execution, and coverage reports.
+for supported inputs (OpenAPI 3.1, and 3.2 after alpha.14), execution, and
+coverage reports.
 
 From alpha.6, suites also bind declared cookie security schemes
 through `--auth-env session=TEST_SESSION_VALUE`. The environment variable holds

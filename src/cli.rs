@@ -72,7 +72,7 @@ pub enum Command {
 
 #[derive(Subcommand)]
 pub enum OpenApiCommand {
-    /// Read OpenAPI 3.1 JSON/YAML from a local path or HTTP(S) URL
+    /// Read OpenAPI 3.1 or 3.2 JSON/YAML from a local path or HTTP(S) URL
     Generate {
         source: String,
         /// Write a new suite file; existing files are never overwritten

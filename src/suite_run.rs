@@ -736,6 +736,8 @@ fn prepare_responses(
         if let Some(types) = response.get("content") {
             let types = types.as_object().ok_or("response_content_invalid")?;
             for (media_type, entry) in types {
+                let entry = crate::schema::resolve(contract, entry)
+                    .map_err(|_| "response_media_reference_unsupported")?;
                 if !entry.is_object() {
                     return Err("response_media_definition_invalid".into());
                 }

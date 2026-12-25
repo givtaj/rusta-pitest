@@ -36,10 +36,13 @@ The suite includes imported documentation and examples in its frozen contract;
 review that content before sharing the file. Runtime credentials never enter
 the generated suite. Generation does not copy credential examples into requests.
 
-The importer supports OpenAPI 3.1.0, 3.1.1, and 3.1.2. Other versions receive an
-explicit error. These are supported-subset structural and semantic checks, not
-a claim to implement every OpenAPI validation rule. JSON/YAML duplicate keys,
-multiple documents, non-JSON-compatible YAML, and excessive nesting are rejected.
+The importer supports OpenAPI 3.1 and 3.2 with any patch number. In alpha.14 and
+earlier it reads only 3.1. Other versions receive an explicit error; see
+[New parts of OpenAPI 3.2](#new-parts-of-openapi-32) and
+[OpenAPI 3.0](#openapi-30). These are supported-subset structural and semantic
+checks, not a claim to implement every OpenAPI validation rule. JSON/YAML
+duplicate keys, multiple documents, non-JSON-compatible YAML, and excessive
+nesting are rejected.
 Alpha.3 limits contracts to 1 MiB and generated/input suites to 4 MiB.
 From alpha.4, explicit byte-limit options are available:
 
@@ -67,6 +70,39 @@ cargo run --locked -- openapi generate examples/widgets.openapi.yaml \
 cargo run --locked -- suite run /tmp/widgets-large-budget.suite.json \
   --max-input-bytes 16777216
 ```
+
+### New parts of OpenAPI 3.2
+
+| Part of a 3.2 contract | What happens |
+| --- | --- |
+| `query` and `additionalOperations` | Every operation is listed and blocked, like all methods but GET and HEAD. The keys of `additionalOperations` keep their capitalization. The contract is refused if a key is not a valid HTTP method or repeats a method that has its own field, such as `POST`. |
+| Response without a `description` | Accepted. A 3.1 contract still needs one. |
+| `$ref` to a media type, usually in `components.mediaTypes` | Followed inside the contract, in responses and request bodies. An unresolved or external one blocks the operation. |
+| `itemSchema` in a response | Blocks the operation. |
+| Streams such as `text/event-stream` and `application/jsonl` | Block the operation, as in 3.1. |
+| `prefixEncoding` and `itemEncoding` | Belong to multipart media types, which block the operation, as in 3.1. |
+| Parameters with `in: querystring` or `style: cookie` | Block the operation. |
+| `allowReserved: true` on any parameter | Blocks the operation, as in 3.1. |
+| Security scheme named by a URI | Blocks the operation. |
+| OAuth device flow and `oauth2MetadataUrl` | Block the operation, like all OAuth, unless the contract allows a supported scheme instead. |
+| References through `$self` | Count as external, like any reference out of the document. |
+| The 3.2 schema dialect | Accepted. It differs from the 3.1 dialect only in annotations. |
+| New names and notes on tags, servers, responses, examples and XML; `deprecated` on a security scheme; a discriminator with `defaultMapping` or without `propertyName` | Kept in the suite's copy of the contract. They change no check. |
+
+In a 3.2 contract, a response and its media types may have only the fields that
+OpenAPI defines for them. Any other field blocks the operation. It usually means
+that a `$ref` leads to a schema or that `schema:` is missing, and the answer
+would go unchecked.
+
+### OpenAPI 3.0
+
+A 3.0 contract is refused. A new version number alone is not enough: 3.1 has no
+`nullable`, so a `null` that the contract allows would count as a failure.
+
+Let your tool write 3.1 or 3.2 if it has a setting for it, for example
+`OAS_VERSION` in drf-spectacular. Otherwise convert the file with the OpenAPI
+Initiative's guide, <https://learn.openapis.org/upgrading/v3.0-to-v3.1.html>.
+A Swagger 2.0 file has to become 3.0 first.
 
 ## Bind an environment and execute
 
@@ -226,7 +262,7 @@ documented. To assert an intentional denial as a passing result, use a separatel
 authored [workload expected-denial case](workloads.md); generated suites do not
 infer denial scenarios.
 
-JSON Schema Draft 2020-12 constraints and OpenAPI 3.1 annotations are preserved,
+JSON Schema Draft 2020-12 constraints and OpenAPI annotations are preserved,
 including `$ref` siblings and productive recursive schemas. Only same-document
 JSON Pointer references are supported; external references are never retrieved.
 Custom dialects, `$id`, anchors, dynamic references, and non-descending reference
@@ -244,7 +280,7 @@ leave a case blocked when it cannot construct a valid candidate.
 
 Business meaning, real resource IDs, operation dependencies, eventual state,
 setup and cleanup cannot be inferred reliably. No cleanup or arbitrary hooks
-execute. Writes in generated suites, external references, OpenAPI 3.0/3.2 adapters,
+execute. Writes in generated suites, external references, an OpenAPI 3.0 adapter,
 and broader property-based testing remain separate follow-on work. The separate
 authored workload runner supports explicit write and expected-denial plans;
 generated suites do not acquire those permissions automatically.

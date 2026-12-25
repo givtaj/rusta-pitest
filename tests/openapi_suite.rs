@@ -378,7 +378,86 @@ fn invalid_contracts_fail_without_creating_a_suite() {
             let stderr = String::from_utf8_lossy(&output.stderr).to_ascii_lowercase();
             assert!(stderr.contains("html") && (stderr.contains("raw") || stderr.contains("openapi")), "{output:?}");
         }
+        if index == 3 {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(stderr.contains("OpenAPI 3.0 is unsupported; have your tool write 3.1 or 3.2, or convert the contract (a new version number alone is not enough)"), "{output:?}");
+        }
     }
+}
+
+#[test]
+fn openapi_3_2_operations_are_listed_and_a_referenced_media_type_is_checked() {
+    let directory = TempDir::new();
+    let mut spec = contract(json!({"/widgets":{
+        "get":{"operationId":"listWidgets","responses":{"200":{
+            "summary":"All widgets",
+            "content":{"application/json":{"$ref":"#/components/mediaTypes/Widgets"}}
+        }}},
+        "query":{"operationId":"searchWidgets","responses":{"200":{"summary":"Matches"}}},
+        "additionalOperations":{"Copy":{"responses":{"201":{"summary":"Copied"}}}}
+    }}));
+    spec["openapi"] = json!("3.2.1");
+    spec["$self"] = json!("https://example.test/openapi.json");
+    spec["jsonSchemaDialect"] = json!("https://spec.openapis.org/oas/3.2/dialect/2025-09-17");
+    spec["components"] = json!({"mediaTypes":{"Widgets":{
+        "schema":{"type":"array","items":{"type":"string"}}
+    }}});
+    let suite = directory.generate(&spec);
+    let cases: Vec<_> = directory.read_json("suite.json")["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|case| json!([case["method"], case["id"], case["blockers"]]))
+        .collect();
+    let restricted = "operation execution is restricted to selected GET/HEAD cases";
+    assert_eq!(
+        json!(cases),
+        json!([
+            ["Copy", "Copy /widgets", [restricted]],
+            ["GET", "listWidgets", []],
+            ["QUERY", "searchWidgets", [restricted]]
+        ])
+    );
+    for (body, passes, body_schema) in [
+        (json!(["w_001"]), true, "passed"),
+        (json!([1]), false, "failed"),
+    ] {
+        let server = Server::start(move |_| Response::json(200, body.clone()));
+        let name = format!("{body_schema}.json");
+        let output = run(
+            &directory.0,
+            &[
+                "suite",
+                "run",
+                &suite,
+                "--base-url",
+                &server.url,
+                "--operation",
+                "listWidgets",
+                "--execute",
+                "--output",
+                &directory.path(&name),
+            ],
+        );
+        assert_exit(&output, passes);
+        assert_eq!(
+            directory.read_json(&name)["cases"][1]["checks"]["body_schema"],
+            body_schema
+        );
+        assert_eq!(server.finish().len(), 1);
+    }
+}
+
+/// alpha.13 wrote this suite, from a 3.1 contract. `suite run` refuses a suite
+/// when the importer makes other cases of its contract today.
+#[test]
+fn a_suite_written_by_alpha_13_is_still_accepted() {
+    let directory = TempDir::new();
+    let suite = directory.write(
+        "suite.json",
+        include_str!("fixtures/openapi/alpha-13.suite.json"),
+    );
+    assert_exit(&run(&directory.0, &["suite", "run", &suite]), true);
 }
 
 #[test]

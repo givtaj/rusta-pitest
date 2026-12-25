@@ -26,6 +26,18 @@
   pieces of a few bytes, one system call each, which could make a large report
   slow to save on a slow filesystem, such as a folder mounted from Docker
   Desktop. The report is unchanged.
+- `openapi generate` reads OpenAPI 3.2 as well as 3.1. `query` operations and
+  `additionalOperations` are listed and blocked, like all methods but GET and
+  HEAD; a [table](docs/openapi-suites.md#new-parts-of-openapi-32) says what
+  happens to the other new parts. A 3.0 contract is still refused, now with a
+  message that says what to do.
+- A 3.1 contract may name any dialect that OpenAPI published for 3.1 or 3.2,
+  such as `https://spec.openapis.org/oas/3.1/dialect/2024-11-10`. Only the one
+  ending in `base` was accepted; the others blocked every operation.
+- A `$ref` in the place of a media type is followed in 3.1 contracts too, and an
+  `itemSchema` in a response blocks the operation. 3.1 allows neither, and both
+  were ignored, so a run could pass with its answer unchecked. If `suite run`
+  refuses an older suite of such a contract, generate it again.
 
 ## 0.1.0-alpha.13 — Headers, file secrets and run IDs
 
