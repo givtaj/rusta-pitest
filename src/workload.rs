@@ -50,6 +50,7 @@ pub struct Options {
     pub base_url: Option<Url>,
     pub operations: Vec<String>,
     pub report_checks: Vec<String>,
+    pub require_checks: bool,
     pub allow_writes: bool,
     /// Names the run in its report and the command's final summary line.
     pub run_id: String,
@@ -1566,6 +1567,7 @@ fn direct_plan(direct: Direct) -> Result<(Plan, Options), String> {
         base_url: Some(direct.base_url),
         operations: vec![ID.to_owned()],
         report_checks: Vec::new(),
+        require_checks: false,
         allow_writes: direct.allow_writes,
         run_id: direct.run_id,
     };
@@ -1578,7 +1580,7 @@ async fn run_with_executor(options: Options, executor: Executor) -> Result<Value
 
 async fn run_plan(plan: Plan, options: Options, executor: Executor) -> Result<Value, String> {
     validate(&plan)?;
-    let checks = ReportChecks::select(&plan, &options.report_checks)?;
+    let checks = ReportChecks::select(&plan, &options.report_checks, options.require_checks)?;
     let prepared = prepare(&plan, &options)?;
     let required: BTreeSet<_> = required_pairs(&plan)
         .into_iter()
@@ -1671,7 +1673,8 @@ async fn run_plan(plan: Plan, options: Options, executor: Executor) -> Result<Va
         && aggregate.counts.started > 0
         && aggregate.counts.cancelled == 0
         && failures_allowed
-        && thresholds_passed;
+        && thresholds_passed
+        && recorder.checks.met(|_, _| false);
     let generator_late = aggregate
         .counts
         .reasons
@@ -1691,6 +1694,15 @@ async fn run_plan(plan: Plan, options: Options, executor: Executor) -> Result<Va
                 .thresholds
                 .iter()
                 .all(|threshold| target_meets(threshold, &recorder.metrics, &sent))
+            // As in `target_meets`, only late offers of the same operation, in
+            // the actor's group, excuse a check that nothing measured.
+            && recorder.checks.met(|actor, operation| {
+                recorder.metrics.iter().any(|((request, group, _), metrics)| {
+                    request == operation
+                        && plan.groups[group].actors.iter().any(|id| id == actor)
+                        && metrics.counts.reasons.contains_key(GENERATOR_LATE)
+                })
+            })
     };
     let verdict = run_verdict(passed, generator_late, target_passed);
     let series:Vec<_>=recorder.metrics.iter().map(|((request,group,phase),metrics)|json!({"request":request,"group":group,"phase":phase,"metrics":metrics.json()})).collect();
@@ -2442,6 +2454,7 @@ mod tests {
                         base_url: Some(Url::parse("http://127.0.0.1:1").unwrap()),
                         operations: vec!["read".into()],
                         report_checks: vec![],
+                        require_checks: false,
                         allow_writes: false,
                         run_id: "run-unit-test".into(),
                     };
@@ -2521,6 +2534,21 @@ mod tests {
                 status: Some(500),
                 reason: "unexpected_status",
                 response_complete: true,
+            }
+        })
+    }
+
+    /// A complete response whose fields are not the expected ones.
+    fn mismatching_http(
+        group: String,
+        client: Client,
+        request: Arc<PreparedRequest>,
+    ) -> ExecuteFuture {
+        Box::pin(async move {
+            Outcome {
+                status: Some(200),
+                reason: workload_http::FIELD_MISMATCH,
+                ..failing_http(group, client, request).await
             }
         })
     }
@@ -3363,7 +3391,7 @@ mod tests {
             (fake_http as Executor, "inconclusive"),
             (failing_http as Executor, "fail"),
         ] {
-            let report = run_with_late_start(minimal_value(), executor).await;
+            let report = run_with_late_start(options(minimal_value()), executor).await;
             let late = report["counts"]["reasons"]["scheduler_late"]
                 .as_u64()
                 .unwrap();
@@ -3377,8 +3405,7 @@ mod tests {
 
     /// Runs a plan whose first offers are late: the paused clock jumps 350 ms
     /// before the dispatcher wakes for them.
-    async fn run_with_late_start(value: Value, executor: Executor) -> Value {
-        let options = options(value);
+    async fn run_with_late_start(options: Options, executor: Executor) -> Value {
         let path = options.plan.clone();
         let handle = tokio::spawn(run_with_executor(options, executor));
         tokio::task::yield_now().await;
@@ -3436,7 +3463,7 @@ mod tests {
                 value["phases"][0]["rates"] = json!({"bulk":10});
             }
             value["thresholds"] = json!([threshold]);
-            let report = run_with_late_start(value, executor).await;
+            let report = run_with_late_start(options(value), executor).await;
             let reasons = &report["counts"]["reasons"];
             assert_eq!(reasons["scheduler_late"], 3, "{reasons}");
             if group == "bulk" {
@@ -3452,11 +3479,74 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn only_late_offers_that_could_measure_a_required_check_excuse_it() {
+        // Each group's first offer is sent and its other two are late. Actor
+        // b's late reads are in every run, and never excuse a check on actor a.
+        for (executor, a_requests, check, verdict) in [
+            // Every offer that could have measured the check was late.
+            (
+                fake_http as Executor,
+                ["read", "list", "list"],
+                "a/list",
+                "inconclusive",
+            ),
+            // The target answered the only read of actor a with status 500.
+            (
+                failing_http as Executor,
+                ["read", "list", "list"],
+                "a/read",
+                "fail",
+            ),
+            // Late reads of actor a do not excuse a mismatch.
+            (
+                mismatching_http as Executor,
+                ["read", "list", "read"],
+                "a/read",
+                "fail",
+            ),
+        ] {
+            let mut value = minimal_value();
+            // Field checks need a fixture. Cargo sets this variable for every
+            // test it runs, and a version's major number is valid JSON.
+            let actor =
+                json!({"fixtures":{"id":{"env":"CARGO_PKG_VERSION_MAJOR","type":"integer"}}});
+            value["actors"] = json!({"a":actor,"b":actor});
+            value["requests"]["read"]["expect_fields"] =
+                json!([{"pointer":"/id","equals":{"fixture":"id"}}]);
+            value["requests"]["list"] = value["requests"]["read"].clone();
+            value["groups"] = json!({"a":{"actors":["a"],"max_in_flight":1,"requests":a_requests},
+                "b":{"actors":["b"],"max_in_flight":1,"requests":["read"]}});
+            value["phases"] = json!([{"name":"normal","duration_ms":300,"rates":{"a":10,"b":10}}]);
+            value["thresholds"] =
+                json!([{"metric":"error_rate","maximum":1},{"metric":"unsent_rate","maximum":1}]);
+            // The thresholds allow every loss, so the same run passes when the
+            // check is only reported.
+            for (require_checks, verdict) in [(false, "pass"), (true, verdict)] {
+                let mut options = options(value.clone());
+                options.operations.push("list".into());
+                options.report_checks = vec![check.into()];
+                options.require_checks = require_checks;
+                let report = run_with_late_start(options, executor).await;
+                assert_eq!(
+                    (
+                        &report["generator"]["scheduler_late_unsent"],
+                        &report["passed"],
+                        &report["verdict"]
+                    ),
+                    (&json!(4), &json!(verdict == "pass"), &json!(verdict)),
+                    "{check}: {}",
+                    report["check_verdict"]
+                );
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_late_sequence_loses_every_child_to_the_generator() {
         let mut value = minimal_value();
         value["groups"]["load"] = json!({"actors":["a"],"max_in_flight":1,
             "sequence":[{"request":"read"},{"request":"read"}]});
-        let report = run_with_late_start(value, fake_http).await;
+        let report = run_with_late_start(options(value), fake_http).await;
         let late_sequences = report["sequence_counts"]["unsent"].as_u64().unwrap();
         assert!(late_sequences >= 3);
         assert_eq!(
