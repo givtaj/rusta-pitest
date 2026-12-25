@@ -208,10 +208,7 @@ fn configure(out: &mut impl Write) -> Result<Request, PromptError> {
         writeln!(out, "  Query: present (redacted)")?;
     }
     if let Some(duration_secs) = duration_secs {
-        writeln!(
-            out,
-            "  Requests: as many as possible for {duration_secs} seconds"
-        )?;
+        writeln!(out, "  Requests: as many as possible for {duration_secs} s")?;
         writeln!(out, "  Concurrency: {concurrency}")?;
     } else {
         writeln!(out, "  Requests: {requests}")?;
@@ -369,7 +366,7 @@ fn configure_sleepapi(out: &mut impl Write) -> Result<Request, PromptError> {
     if let Some(seconds) = duration_secs {
         writeln!(
             out,
-            "  Requests: as many as possible for {seconds} seconds per endpoint (four sequential windows, plus in-flight completion)"
+            "  Requests: as many as possible for {seconds} s per endpoint (four sequential windows, plus in-flight completion)"
         )?;
     } else {
         writeln!(

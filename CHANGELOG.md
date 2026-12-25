@@ -29,9 +29,9 @@
 - An empty answer to the wizard's last question, `Run?`, now means no. It used
   to start every run except a custom POST, so one Enter too many could send a
   whole benchmark. If a script feeds the wizard and ends with an empty line, it
-  now sends nothing and still exits with `0`, so make it send `y`. The review of
-  a timed run says `Requests: as many as possible for 60 seconds` where it said
-  `Duration: 60 seconds`.
+  now sends nothing and still exits with `0`, so make it send `y` followed by a
+  newline. The review of a timed run says
+  `Requests: as many as possible for 60 s` where it said `Duration: 60 seconds`.
 
 ## 0.1.0-alpha.13 — Headers, file secrets and run IDs
 

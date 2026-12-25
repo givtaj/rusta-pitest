@@ -277,9 +277,11 @@ a timed run. It leaves out URL credentials, the query string and the fragment,
 and shows only the byte count of a JSON body you typed. With choices 1 to 6,
 nothing is sent until you answer `y` or `yes` there. Pressing Enter there,
 typing `q` at any prompt or closing the input cancels before the runner sends a
-request or writes a report. Up to alpha.14, pressing Enter started every run
-except a custom POST. Up to alpha.9 it started that too, and the review showed
-the full URL and JSON body.
+request or writes a report.
+
+In alpha.14 and earlier, pressing Enter at the final review starts every run
+except a custom POST; answer `n` to cancel. In alpha.9 and earlier it starts
+that too, and the review shows the full URL and JSON body.
 
 The Roots shortcuts use `http://127.0.0.1:4301`. Use the catalogue's base-origin
 prompt or a custom URL for a different host or port. You can also open the wizard

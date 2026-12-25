@@ -841,7 +841,7 @@ fn wizard_post_retries_json_and_uses_the_exact_expected_status() {
         server.url
     );
     let success = run_with_input(&["wizard"], &format!("{input}y\n"));
-    let unexpected_status = run_with_input(&["wizard"], &format!("{input}yes\n"));
+    let unexpected_status = run_with_input(&["wizard"], &format!("{input}yes\r\n"));
     let safe_url = format!("POST {}/items", server.url);
     let requests = server.finish();
     assert_report(
@@ -913,14 +913,14 @@ fn wizard_cancellation_and_eof_at_confirmation_never_connect() {
 #[test]
 fn wizard_empty_last_answer_sends_nothing_for_lf_and_crlf() {
     for (answers, address, count, window) in [
-        ("3\nURL\n", "GET URL/", "100", "1 seconds"),
-        ("4\nURL\n\n", "POST URL/", "100", "1 seconds"),
-        ("5\n1\nURL\n", "GET URL/api/hello", "100", "1 seconds"),
+        ("3\nURL\n", "GET URL/", "100", "1 s"),
+        ("4\nURL\n\n", "POST URL/", "100", "1 s"),
+        ("5\n1\nURL\n", "GET URL/api/hello", "100", "1 s"),
         (
             "6\nURL\nbaseline\n0\n\n",
             "POST URL/sleep/tokio",
             "100 per endpoint (400 total)",
-            "1 seconds per endpoint (four sequential windows, plus in-flight completion)",
+            "1 s per endpoint (four sequential windows, plus in-flight completion)",
         ),
     ] {
         for (run_type, requests) in [
