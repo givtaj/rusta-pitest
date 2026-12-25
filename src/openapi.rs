@@ -1,4 +1,4 @@
-//! Deterministic, inert OpenAPI 3.1 contract-to-suite generation.
+//! Deterministic, inert OpenAPI 3.1 and 3.2 contract-to-suite generation.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use reqwest::{Client, Url, redirect, retry};
+use reqwest::{Client, Method, Url, redirect, retry};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
@@ -118,13 +118,57 @@ fn version(contract: &Value) -> Result<&str, String> {
     let version = contract
         .get("openapi")
         .and_then(Value::as_str)
-        .ok_or("expected an OpenAPI 3.1 document with an openapi version field")?;
-    if !matches!(version, "3.1.0" | "3.1.1" | "3.1.2") {
-        return Err(
-            "unsupported OpenAPI version; this importer supports 3.1.0, 3.1.1 and 3.1.2".into(),
-        );
+        .ok_or("expected an OpenAPI 3.1 or 3.2 document with an openapi version field")?;
+    if version.starts_with("3.0") {
+        return Err("OpenAPI 3.0 is unsupported; have your tool write 3.1 or 3.2, or convert the contract (a new version number alone is not enough)".into());
+    }
+    // The specification asks tools to ignore the patch number.
+    let patch = version
+        .strip_prefix("3.1.")
+        .or_else(|| version.strip_prefix("3.2."));
+    if patch
+        .is_none_or(|patch| patch.is_empty() || !patch.bytes().all(|byte| byte.is_ascii_digit()))
+    {
+        return Err("unsupported OpenAPI version; this importer supports 3.1 and 3.2".into());
     }
     Ok(version)
+}
+
+fn is_3_2(contract: &Value) -> bool {
+    version(contract).is_ok_and(|version| version.starts_with("3.2."))
+}
+
+/// The operations of a path item, each with the method name a request sends.
+/// `query` and `additionalOperations` are new in 3.2; a 3.1 contract has neither.
+fn operations<'a>(
+    contract: &Value,
+    item: &'a Map<String, Value>,
+) -> Result<Vec<(String, &'a Value)>, String> {
+    let fixed = |method: &str| Some((method.to_uppercase(), item.get(method)?));
+    let mut operations: Vec<_> = METHODS.into_iter().filter_map(fixed).collect();
+    if !is_3_2(contract) {
+        return Ok(operations);
+    }
+    operations.extend(fixed("query"));
+    if let Some(additional) = item.get("additionalOperations") {
+        let additional = additional
+            .as_object()
+            .ok_or("additionalOperations must be an object")?;
+        for (method, operation) in additional {
+            if Method::from_bytes(method.as_bytes()).is_err() {
+                return Err("additionalOperations keys must be valid HTTP methods".into());
+            }
+            if method.eq_ignore_ascii_case("query")
+                || METHODS.iter().any(|name| method.eq_ignore_ascii_case(name))
+            {
+                return Err(
+                    "additionalOperations must not repeat a method that has its own field".into(),
+                );
+            }
+            operations.push((method.clone(), operation));
+        }
+    }
+    Ok(operations)
 }
 
 /// Rebuild the deterministic plan from a frozen contract. The runner uses this
@@ -178,10 +222,7 @@ pub fn from_contract(contract: Value, source: Source) -> Result<Suite, String> {
         let item = path_item.as_object().ok_or("path item must be an object")?;
         let inherited_parameters = parameter_map(&contract, item.get("parameters"))?;
         let path_names = path_parameter_names(path)?;
-        for method in METHODS {
-            let Some(operation) = item.get(method) else {
-                continue;
-            };
+        for (method, operation) in operations(&contract, item)? {
             let operation = operation.as_object().ok_or("operation must be an object")?;
             let id = match operation.get("operationId") {
                 Some(Value::String(id)) if !id.is_empty() && !id.chars().any(char::is_control) => {
@@ -192,14 +233,14 @@ pub fn from_contract(contract: Value, source: Source) -> Result<Suite, String> {
                         "operationId must be a nonempty string without control characters".into(),
                     );
                 }
-                None => format!("{} {path}", method.to_uppercase()),
+                None => format!("{method} {path}"),
             };
             if !operation_ids.insert(id.clone()) {
                 return Err("contract operation IDs must be unique".into());
             }
             let mut case = Case {
                 id,
-                method: method.to_uppercase(),
+                method: method.clone(),
                 path: path.clone(),
                 parameters: Vec::new(),
                 security: if operation.contains_key("security") {
@@ -214,15 +255,14 @@ pub fn from_contract(contract: Value, source: Source) -> Result<Suite, String> {
                 body: None,
                 blockers: Vec::new(),
             };
-            if !matches!(method, "get" | "head") {
+            if !matches!(method.as_str(), "GET" | "HEAD") {
                 block(
                     &mut case,
                     "operation execution is restricted to selected GET/HEAD cases",
                 );
             }
             if let Some(dialect) = contract.get("jsonSchemaDialect")
-                && dialect.as_str() != Some("https://spec.openapis.org/oas/3.1/dialect/base")
-                && dialect.as_str() != Some("https://json-schema.org/draft/2020-12/schema")
+                && !schema::supported_dialect(dialect)
             {
                 block(&mut case, "custom JSON Schema dialect is unsupported");
             }
@@ -258,7 +298,7 @@ pub fn from_contract(contract: Value, source: Source) -> Result<Suite, String> {
             validate_security(&contract, &mut case);
             validate_responses(&contract, &mut case);
             if let Some(body) = operation.get("requestBody") {
-                if matches!(method, "get" | "head") {
+                if matches!(method.as_str(), "GET" | "HEAD") {
                     block(&mut case, "GET/HEAD request bodies are unsupported");
                 }
                 match schema::resolve(&contract, body) {
@@ -569,7 +609,8 @@ fn validate_responses(contract: &Value, case: &mut Case) {
                 continue;
             }
         };
-        if !response.get("description").is_some_and(Value::is_string) {
+        // 3.2 made the description optional.
+        if !is_3_2(contract) && !response.get("description").is_some_and(Value::is_string) {
             block(case, "response requires a description");
         }
         if let Some(content) = response.get("content") {
@@ -578,6 +619,13 @@ fn validate_responses(contract: &Value, case: &mut Case) {
                 continue;
             };
             for (media_type, media) in content {
+                let Ok(media) = schema::resolve(contract, media) else {
+                    block(
+                        case,
+                        "response media type reference is unresolved or external",
+                    );
+                    continue;
+                };
                 if !media.is_object() {
                     block(case, "response media type definition must be an object");
                     continue;
@@ -594,6 +642,10 @@ fn validate_responses(contract: &Value, case: &mut Case) {
                     && schema::compile(contract, response_schema).is_err()
                 {
                     block(case, "response schema is invalid or unsupported");
+                }
+                // It describes each item of a stream; the runner reads whole bodies.
+                if media.get("itemSchema").is_some() {
+                    block(case, "response itemSchema is unsupported");
                 }
             }
         }
@@ -855,6 +907,88 @@ mod tests {
 
     fn contract(paths: Value) -> Value {
         json!({"openapi":"3.1.0", "info":{"title":"Synthetic", "version":"1"}, "paths":paths})
+    }
+
+    fn generate_as(version: &str, mut contract: Value) -> Result<Suite, String> {
+        contract["openapi"] = json!(version);
+        let source = Source {
+            openapi_version: version.into(),
+            ..source()
+        };
+        from_contract(contract, source)
+    }
+
+    #[test]
+    fn every_patch_of_3_1_and_3_2_is_read_and_other_versions_are_refused() {
+        for accepted in ["3.1.0", "3.1.2", "3.1.17", "3.2.0", "3.2.1", "3.2.42"] {
+            assert_eq!(version(&json!({"openapi":accepted})).unwrap(), accepted);
+        }
+        for refused in [
+            "2.0", "3.1", "3.2", "3.2.", "3.2.x", "3.2.0-rc", "3.3.0", "4.0.0",
+        ] {
+            assert_eq!(
+                version(&json!({"openapi":refused})).unwrap_err(),
+                "unsupported OpenAPI version; this importer supports 3.1 and 3.2",
+                "{refused}"
+            );
+        }
+    }
+
+    #[test]
+    fn additional_operations_need_a_valid_method_without_its_own_field() {
+        for method in ["", "TWO WORDS", "LINE\nBREAK", "POST", "get", "Query"] {
+            let document = contract(json!({"/widgets":{"additionalOperations":{
+                method:{"responses":{"200":{}}}
+            }}}));
+            let error = generate_as("3.2.0", document).unwrap_err();
+            assert!(error.starts_with("additionalOperations"), "{method:?}");
+        }
+    }
+
+    #[test]
+    fn a_3_1_contract_needs_descriptions_and_has_no_query_operations() {
+        let document = contract(json!({"/widgets":{
+            "get":{"responses":{"200":{"summary":"OK"}}},
+            "query":{"responses":{"200":{"description":"OK"}}},
+            "additionalOperations":{"COPY":{"responses":{"200":{"description":"OK"}}}}
+        }}));
+        let suite = generate_as("3.1.0", document).unwrap();
+        assert_eq!(suite.cases.len(), 1);
+        assert_eq!(suite.cases[0].blockers, ["response requires a description"]);
+    }
+
+    #[test]
+    fn unsupported_parts_of_3_2_block_the_operation() {
+        let response = |content: Value| json!({"responses":{"200":{"content":content}}});
+        for (operation, reason) in [
+            (
+                response(json!({"text/event-stream":{"itemSchema":{"type":"object"}}})),
+                "response media type is unsupported; MVP supports JSON and bodyless responses",
+            ),
+            (
+                response(json!({"application/stream+json":{"itemSchema":{"type":"object"}}})),
+                "response itemSchema is unsupported",
+            ),
+            (
+                response(
+                    json!({"application/json":{"$ref":"https://example.test/api#/components/mediaTypes/A"}}),
+                ),
+                "response media type reference is unresolved or external",
+            ),
+            (
+                json!({"responses":{"200":{}}, "parameters":[{"name":"q","in":"querystring","content":{"application/json":{}}}]}),
+                "parameter requires a supported schema; content parameters are unsupported",
+            ),
+            (
+                json!({"responses":{"200":{}}, "security":[{"https://example.test/api#/components/securitySchemes/key":[]}]}),
+                "security requirement references an undefined scheme",
+            ),
+        ] {
+            let document = contract(json!({"/widgets":{"get":operation}}));
+            let suite = generate_as("3.2.0", document).unwrap();
+            let blockers = &suite.cases[0].blockers;
+            assert!(blockers.iter().any(|blocker| blocker == reason), "{reason}");
+        }
     }
 
     #[test]

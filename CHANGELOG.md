@@ -26,6 +26,11 @@
   pieces of a few bytes, one system call each, which could make a large report
   slow to save on a slow filesystem, such as a folder mounted from Docker
   Desktop. The report is unchanged.
+- `openapi generate` reads OpenAPI 3.2 as well as 3.1. `query` operations and
+  `additionalOperations` are listed and blocked, like all methods but GET and
+  HEAD; a [table](docs/openapi-suites.md#new-parts-of-openapi-32) says what
+  happens to the other new parts. A 3.0 contract is still refused, now with a
+  message that says what to do.
 
 ## 0.1.0-alpha.13 — Headers, file secrets and run IDs
 

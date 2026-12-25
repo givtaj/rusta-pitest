@@ -1,4 +1,4 @@
-//! Compile the supported OpenAPI 3.1 schema subset without any external I/O.
+//! Compile the supported OpenAPI 3.1 and 3.2 schema subset without any external I/O.
 //! References are kept as a graph under $defs, including productive recursion.
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -49,12 +49,16 @@ pub fn compile(contract: &Value, schema: &Value) -> Result<Validator, String> {
         .map_err(|_| "invalid or unsupported JSON Schema".into())
 }
 
-fn supported_dialect(value: &Value) -> bool {
-    matches!(
-        value.as_str(),
-        Some("https://json-schema.org/draft/2020-12/schema")
-            | Some("https://spec.openapis.org/oas/3.1/dialect/base")
-    )
+/// The OpenAPI 3.1 and 3.2 dialects differ only in annotations. The 3.2 URI
+/// ends in the date of its publication.
+pub fn supported_dialect(value: &Value) -> bool {
+    value.as_str().is_some_and(|uri| {
+        matches!(
+            uri,
+            "https://json-schema.org/draft/2020-12/schema"
+                | "https://spec.openapis.org/oas/3.1/dialect/base"
+        ) || uri.starts_with("https://spec.openapis.org/oas/3.2/dialect/")
+    })
 }
 
 struct Graph<'a> {
