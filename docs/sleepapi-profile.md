@@ -43,8 +43,9 @@ cargo run --release -- profile sleepapi --requests 1 --concurrency 1
 
 For guided setup, run `cargo run --release`, choose **6**, select a base origin
 and scenario, then choose the delay, run size, timeout, and expected status.
-The final review shows all four URLs, payload, and total workload. `q`, `n` at
-confirmation, and end-of-input cancel without sending requests.
+The final review shows all four URLs, payload, and total workload. `q`, Enter or
+`n` at confirmation, and end-of-input cancel without sending requests. In
+alpha.14 and earlier, Enter starts the run; answer `n` to cancel.
 
 ## Scenarios and expected outcomes
 

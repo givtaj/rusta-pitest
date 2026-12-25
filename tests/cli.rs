@@ -776,7 +776,7 @@ fn no_arguments_starts_a_wizard_that_retries_invalid_benchmark_input() {
         server_active.fetch_sub(1, Ordering::SeqCst);
         respond(stream, "200 OK", b"ok");
     });
-    let input = format!("3\n{}/health\n2\nnot-a-number\n6\n2\n\n\n\n", server.url);
+    let input = format!("3\n{}/health\n2\nnot-a-number\n6\n2\n\n\ny\n", server.url);
     let output = run_with_input(&[], &input);
     let requests = server.finish();
     assert_report(
@@ -803,7 +803,7 @@ fn wizard_runs_a_timed_benchmark() {
         thread::sleep(Duration::from_millis(50));
         respond(stream, "200 OK", b"ok");
     });
-    let input = format!("3\n{}/health\n3\n1\n2\n\n\n\n", server.url);
+    let input = format!("3\n{}/health\n3\n1\n2\n\n\ny\n", server.url);
     let output = run_with_input(&["wizard"], &input);
     let requests = server.finish();
     let count = requests.len();
@@ -841,7 +841,7 @@ fn wizard_post_retries_json_and_uses_the_exact_expected_status() {
         server.url
     );
     let success = run_with_input(&["wizard"], &format!("{input}y\n"));
-    let unexpected_status = run_with_input(&["wizard"], &format!("{input}yes\n"));
+    let unexpected_status = run_with_input(&["wizard"], &format!("{input}yes\r\n"));
     let safe_url = format!("POST {}/items", server.url);
     let requests = server.finish();
     assert_report(
@@ -908,31 +908,53 @@ fn wizard_cancellation_and_eof_at_confirmation_never_connect() {
     }
 }
 
+/// Choices 1 and 2 end in the same question. They aim at a fixed port, so no
+/// test starts them.
 #[test]
-fn wizard_completed_blank_confirmation_cancels_only_custom_post_for_lf_and_crlf() {
-    for newline in ["\n", "\r\n"] {
-        for target in ["3", "4", "5", "6"] {
-            let server = Server::start(|_, stream| respond(stream, "200 OK", b"{}"));
-            let input = match target {
-                "3" => format!("3\n{}\n\n\n\n\n", server.url),
-                "4" => format!("4\n{}\n\n\n\n\n\n", server.url),
-                "5" => format!("5\n1\n{}\n\n\n\n\n", server.url),
-                "6" => format!("6\n{}\nbaseline\n0\n\n1\n\n\n\n", server.url),
-                _ => unreachable!(),
+fn wizard_empty_last_answer_sends_nothing_for_lf_and_crlf() {
+    for (answers, address, count, window) in [
+        ("3\nURL\n", "GET URL/", "100", "1 s"),
+        ("4\nURL\n\n", "POST URL/", "100", "1 s"),
+        ("5\n1\nURL\n", "GET URL/api/hello", "100", "1 s"),
+        (
+            "6\nURL\nbaseline\n0\n\n",
+            "POST URL/sleep/tokio",
+            "100 per endpoint (400 total)",
+            "1 s per endpoint (four sequential windows, plus in-flight completion)",
+        ),
+    ] {
+        for (run_type, requests) in [
+            ("2\n\n\n", format!("Requests: {count}")),
+            (
+                "3\n1\n\n",
+                format!("Requests: as many as possible for {window}"),
+            ),
+        ] {
+            for newline in ["\n", "\r\n"] {
+                let server = Server::start(|_, stream| respond(stream, "200 OK", b"{}"));
+                let address = address.replace("URL", &server.url);
+                // The empty answer itself must cancel, not the end of the input,
+                // so a `y` that is never read follows it.
+                let input = format!("{answers}{run_type}\n\n\ny\n")
+                    .replace("URL", &server.url)
+                    .replace('\n', newline);
+                let output = run_with_input(&["wizard"], &input);
+                assert_eq!(
+                    server.finish().len(),
+                    0,
+                    "an empty last answer sent requests: {input:?}"
+                );
+                assert_eq!(output.status.code(), Some(0), "{output:?}");
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                let (review, end) = stdout.split_once("Run? (y/n)").unwrap();
+                assert_eq!(end, " [n]: Cancelled.\n");
+                for expected in [&address, &requests] {
+                    assert!(
+                        review.lines().any(|line| line.trim() == expected),
+                        "missing {expected:?} in {review:?}"
+                    );
+                }
             }
-            .replace('\n', newline);
-            let output = run_with_input(&["wizard"], &input);
-            assert_eq!(output.status.code(), Some(0), "{output:?}");
-            assert_eq!(
-                String::from_utf8_lossy(&output.stdout).contains("Cancelled."),
-                target == "4"
-            );
-            let expected_requests = match target {
-                "4" => 0,
-                "6" => 4,
-                _ => 1,
-            };
-            assert_eq!(server.finish().len(), expected_requests);
         }
     }
 }

@@ -272,15 +272,16 @@ The demo runs at once. Choices 1 to 6 then offer one request or a benchmark by
 request count or duration, followed by timeout, expected status and a final
 review.
 
-In alpha.10, the final review omits URL credentials, the query
-string, and the fragment. It shows the byte count of a supplied JSON body.
-For a custom POST, enter `y` or `yes` to send it. Pressing Enter cancels
-before the runner sends a request or writes a report.
+The final review shows the address and the number of requests, or the length of
+a timed run. It leaves out URL credentials, the query string and the fragment,
+and shows only the byte count of a JSON body you typed. With choices 1 to 6,
+nothing is sent until you answer `y` or `yes` there. Pressing Enter there,
+typing `q` at any prompt or closing the input cancels before the runner sends a
+request or writes a report.
 
-The published alpha.9 binary displays the full URL and supplied JSON body in
-the final review. Enter confirms a custom POST in that version. Type `n` at
-the review to cancel. In both versions, typing `q` at any prompt or closing
-input also cancels.
+In alpha.14 and earlier, pressing Enter at the final review starts every run
+except a custom POST; answer `n` to cancel. In alpha.9 and earlier it starts
+that too, and the review shows the full URL and JSON body.
 
 The Roots shortcuts use `http://127.0.0.1:4301`. Use the catalogue's base-origin
 prompt or a custom URL for a different host or port. You can also open the wizard
