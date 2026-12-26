@@ -107,8 +107,8 @@ file.
 
 From alpha.14 onward, built and extracted binaries must print the verdict of a
 single `get` request as the first line of standard output. They must refuse a
-mistyped command with exit `2`, before any request, without repeating what was
-typed.
+mistyped command with exit `2` before any request. Of what was typed, the
+error may show only an option's name or a number out of range.
 
 The initial public alpha has 46 Rust tests. The Python suite includes four
 offline build-provenance regressions and notice-generation tests. The final

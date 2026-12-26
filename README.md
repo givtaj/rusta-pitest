@@ -438,8 +438,9 @@ be given only once. The runner refuses headers it manages itself (`Host`,
 `TE`, `Upgrade` and similar) and `Set-Cookie`. Values must be printable ASCII;
 cookie values follow the unquoted RFC 6265 grammar (no spaces, quotes, commas,
 semicolons or backslashes). There are at most 64 headers and 8192 bytes per
-value. Errors name the option and its position, never what was typed, and exit
-`2` before any request is sent. Values typed with `-H` or `--cookie` stay in your
+value. A refused header or cookie exits `2` before any request is sent. From
+alpha.14, the error names the option and its position, never what was typed.
+Values typed with `-H` or `--cookie` stay in your
 shell history; prefer the `-env` forms for credentials. There is no login
 step, cookie jar or token refresh: `Set-Cookie` responses are ignored.
 OpenAPI suites bind declared security schemes with `--auth-env`, and workload
