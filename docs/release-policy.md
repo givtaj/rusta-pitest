@@ -105,6 +105,11 @@ before any request. Passing and failing runs must end standard error with a
 unknown `{name}` placeholder must exit `2` before any request and create no
 file.
 
+From alpha.14 onward, built and extracted binaries must print the verdict of a
+single `get` request as the first line of standard output. They must refuse a
+mistyped command with exit `2` before any request. Of what was typed, the
+error may show only an option's name or a number out of range.
+
 The initial public alpha has 46 Rust tests. The Python suite includes four
 offline build-provenance regressions and notice-generation tests. The final
 published release records the observed counts; all discovered tests must pass.
@@ -162,8 +167,8 @@ other external service.
   is a convenience and not a release artifact; no threshold above depends on
   it.
 - Direct benchmarks use HTTP/HTTPS over HTTP/1.1 with closed-loop concurrency,
-  or fixed-rate open-loop arrivals with `--rate`, and connection reuse. Custom
-  headers and session cookies are not supported by those commands. OpenAPI
+  or fixed-rate open-loop arrivals with `--rate`, and connection reuse. From
+  alpha.13, `get` and `post` also send custom headers and cookies. OpenAPI
   suites support documented scalar headers, bearer, header API-key and cookie
   authentication, with explicitly selected GET/HEAD execution.
   Neither mode enables proxies, automatic retries, redirects, warmup, or

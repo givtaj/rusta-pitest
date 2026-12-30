@@ -26,11 +26,19 @@ target's data. This runner does not isolate or reset the target service.
 
 Saved request metadata omits URL credentials, query strings, fragments, and
 request bodies, but URL paths remain visible. Review reports before sharing.
-Builds newer than alpha.13 also print the path in the verdict line of a single
-request, so a secret inside a path reaches the terminal and CI logs.
+Terminal output and CI logs can show the path too, with any secret inside it:
+`--rate` runs, the wizard and, from alpha.14, a single request print it.
 Command-line arguments and terminal output can also expose values to your local
-environment. Direct benchmark commands have no custom-header or session-cookie
-bindings. OpenAPI suites support runtime bearer/header API-key authentication.
+environment. From alpha.13, `get` and `post` send custom headers and cookies. A
+value given with `--header` or `--cookie` stays in your shell history, so read a
+secret from an environment variable or a file with `--header-env`,
+`--cookie-env`, `--header-file` or `--cookie-file`. After `--header-env` and
+`--cookie-env`, write the variable's name, as in `X-Api-Key=API_KEY`, never its
+value or `$API_KEY`. The summary and the report of these commands list header
+names only, never header or cookie values. From alpha.14, an error about a
+mistyped command shows at most the name of an option or a number out of range,
+never the rest of what was typed. OpenAPI suites support runtime bearer/header
+API-key authentication.
 From alpha.6, cookie security schemes also bind declared cookie values
 through environment-variable names. It constructs one validated `Cookie`
 header for each selected operation's chosen security alternative; no cookie jar,
