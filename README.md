@@ -6,6 +6,9 @@ Use rusta-pitest to check the status of an HTTP endpoint, validate responses
 against an OpenAPI contract, or measure latency under load. Each run can save
 a versioned JSON report.
 
+For backend developers who gate a release on a load test and want a verdict
+they can trust: pass, fail, or "this run cannot tell". Free and open source.
+
 Start with the [local HTTP demo](#try-one-http-check). To measure latency
 without hiding server stalls, try a [fixed-rate run](#fixed-rate-runs-for-latency-work)
 with the [fixed-rate walkthrough](docs/releases/v0.1.0-alpha.12.md). To check
@@ -651,3 +654,10 @@ Contributions and bug reports are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md
 for the development workflow. Report suspected vulnerabilities through the
 private channel in [SECURITY.md](SECURITY.md). The project is licensed under
 [Apache 2.0](LICENSE); release archives also carry dependency license notices.
+
+## Questions and problems
+
+[Open an issue on GitHub](https://github.com/givtaj/rusta-pitest/issues/new).
+Everyone can read it, so leave out passwords and private data.
+
+We read every message, but we can't promise an answer or a date.
