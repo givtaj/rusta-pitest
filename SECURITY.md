@@ -46,6 +46,12 @@ login, or renewal is provided. Preview never reads those values, and suite
 reports/diagnostics omit runtime authentication values and binding names.
 Review the frozen contract before binding credentials to its operations.
 
+If you used alpha.13 or older: an error about a mistyped command could repeat
+what was typed. If that was a secret, for example a key written after
+`--header-env` in place of the variable's name, it may still be in the terminal
+or CI log of that run. Delete that log, and replace the secret if others could
+read it.
+
 The authored workload runner, introduced in alpha.4, binds complete header
 values, including cookies and CSRF headers, through environment-variable names.
 Actor credentials and bodies are immutable execution snapshots; the runner does
