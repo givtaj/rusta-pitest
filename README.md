@@ -4,7 +4,7 @@
 
 Use rusta-pitest to check the status of an HTTP endpoint, validate responses
 against an OpenAPI contract, or measure latency under load. Each run can save
-a versioned JSON report.
+a versioned JSON report. Free and open source.
 
 Start with the [local HTTP demo](#try-one-http-check). To measure latency
 without hiding server stalls, try a [fixed-rate run](#fixed-rate-runs-for-latency-work)
