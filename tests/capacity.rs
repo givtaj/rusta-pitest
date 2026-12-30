@@ -394,6 +394,20 @@ fn preview_and_invalid_preflight_send_no_requests() {
         assert!(!output.status.success());
         assert_eq!(service.arrivals(), 0);
     }
+
+    // A missing private value is named by its place in the plan.
+    let output = capacity(&valid)
+        .args(["--execute", "--base-url", &service.url])
+        .args(["--operation", "read"])
+        .env_remove(COOKIE_ENV)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "Capacity workload failed: header_environment_missing: actor.headers_env.Cookie\n"
+    );
+    assert_eq!(service.arrivals(), 0);
 }
 
 #[test]

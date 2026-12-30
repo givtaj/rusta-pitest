@@ -458,6 +458,7 @@ fn environment_bindings_can_name_a_file_instead() {
 
     // Both the variable and its file, or a file that cannot be read, stop the
     // run before setup or measured traffic, without naming either.
+    let before = server.seen().len();
     let both = command(&temp, &p, Some(&server))
         .env("RUSTA_FILE_COOKIE", "session=env-bound-private")
         .env("RUSTA_FILE_COOKIE_FILE", &cookie_file)
@@ -468,7 +469,6 @@ fn environment_bindings_can_name_a_file_instead() {
         .env("RUSTA_FILE_COOKIE_FILE", temp.0.join("missing"))
         .output()
         .unwrap();
-    let before = server.seen().len();
     for (output, code) in [
         (both, "environment_and_file_both_set"),
         (unreadable, "environment_file_unreadable"),
@@ -476,10 +476,117 @@ fn environment_bindings_can_name_a_file_instead() {
         assert_eq!(output.status.code(), Some(1));
         assert_eq!(
             String::from_utf8_lossy(&output.stderr),
-            format!("Workload preflight failed: {code}\n")
+            format!("Workload preflight failed: {code}: actors.a.headers_env.Cookie\n")
         );
     }
     assert_eq!(server.seen().len(), before);
+}
+
+/// With several actors, the message says which private value is missing or
+/// malformed: its place in the plan, never the variable or what it holds.
+#[test]
+fn a_private_value_that_stops_the_run_is_named_by_its_place_in_the_plan() {
+    let temp = Temp::new();
+    let server = Server::new();
+    let mut p = plan();
+    p["actors"]["b"] = json!({
+        "headers_env": {"X-Token": "RUSTA_PLACE_TOKEN"},
+        "fixtures": {"tenant": {"env": "RUSTA_PLACE_TENANT", "type": "integer"}}
+    });
+    p["requests"]["save"] = json!({"method": "POST", "path": "/ok",
+        "body_env": "RUSTA_PLACE_BODY", "idempotency_key_env": "RUSTA_PLACE_KEY"});
+    p["groups"]["load"]["actors"] = json!(["a", "b"]);
+    p["groups"]["load"]["requests"] = json!(["read", "save"]);
+    let valid = [
+        ("RUSTA_PLACE_TOKEN", "token-private"),
+        ("RUSTA_PLACE_TENANT", "7"),
+        ("RUSTA_PLACE_BODY", "body-private"),
+        ("RUSTA_PLACE_KEY", "key-private"),
+    ];
+    for (variable, value, message) in [
+        (
+            "RUSTA_PLACE_TOKEN",
+            None,
+            "header_environment_missing: actors.b.headers_env.X-Token",
+        ),
+        (
+            "RUSTA_PLACE_TOKEN",
+            Some("two\nlines-private"),
+            "header_value_invalid: actors.b.headers_env.X-Token",
+        ),
+        (
+            "RUSTA_PLACE_TENANT",
+            None,
+            "fixture_environment_missing_or_invalid: actors.b.fixtures.tenant",
+        ),
+        (
+            "RUSTA_PLACE_TENANT",
+            Some("\"tenant-private\""),
+            "fixture_value_type_mismatch: actors.b.fixtures.tenant",
+        ),
+        (
+            "RUSTA_PLACE_BODY",
+            None,
+            "body_environment_missing: requests.save.body_env",
+        ),
+        (
+            "RUSTA_PLACE_KEY",
+            None,
+            "idempotency_environment_missing: requests.save.idempotency_key_env",
+        ),
+    ] {
+        let mut run = command(&temp, &p, Some(&server));
+        run.arg("--allow-writes").envs(valid);
+        match value {
+            Some(value) => run.env(variable, value),
+            None => run.env_remove(variable),
+        };
+        let output = run.args(["--output", "place.json"]).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty());
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            format!("Workload preflight failed: {message}\n")
+        );
+        assert!(!temp.0.join("place.json").exists());
+        assert!(server.seen().is_empty());
+    }
+
+    // So is a body file, and a value pasted in place of a variable's name.
+    let mut body_file = p.clone();
+    body_file["requests"]["save"] =
+        json!({"method": "POST", "path": "/ok", "body_file": "missing-private.json"});
+    let mut pasted = p;
+    pasted["actors"]["b"]["headers_env"]["X-Token"] = json!("pasted-private");
+    for (p, message) in [
+        (body_file, "body_file_unavailable: requests.save.body_file"),
+        (
+            pasted,
+            "environment_binding_name_invalid: actors.b.headers_env.X-Token",
+        ),
+    ] {
+        let output = command(&temp, &p, Some(&server))
+            .arg("--allow-writes")
+            .envs(valid)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            format!("Workload preflight failed: {message}\n")
+        );
+        assert!(server.seen().is_empty());
+    }
+
+    // An error about the target blames no request.
+    let output = command(&temp, &plan(), None)
+        .args(["--base-url", "http://127.0.0.1:9/?target-private"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "Workload preflight failed: base_url_invalid\n"
+    );
 }
 
 #[test]
@@ -1532,31 +1639,55 @@ fn invalid_measured_actor_fixtures_block_even_valid_setup() {
     let temp = Temp::new();
     let server = Server::new();
     let p = actor_fixture_plan();
-    let tenant_binding = FIXTURE_ACTORS[1].env("TENANTS");
-    for (value, reason) in [
-        (None, "fixture_environment_missing_or_invalid"),
+    let long = json!("x".repeat(4097)).to_string();
+    for (binding, value, reason) in [
         (
-            Some(r#""invalid-tenant-fixture-private""#),
-            "fixture_value_type_mismatch",
+            "TENANTS",
+            None,
+            "fixture_environment_missing_or_invalid: actors.b.fixtures.tenants",
         ),
         (
+            "TENANTS",
+            Some(r#""invalid-tenant-fixture-private""#),
+            "fixture_value_type_mismatch: actors.b.fixtures.tenants",
+        ),
+        (
+            "TENANTS",
             Some(r#"["invalid-tenant-fixture-private",]"#),
-            "fixture_json_invalid",
+            "fixture_json_invalid: actors.b.fixtures.tenants",
         ),
         (
             // One more than u64::MAX, which the parser stores as a float.
+            "TENANTS",
             Some(r#"["invalid-tenant-fixture-private",18446744073709551616]"#),
-            "fixture_assertion_number_requires_integer",
+            "fixture_assertion_number_requires_integer: actors.b.fixtures.tenants",
+        ),
+        (
+            "TENANTS",
+            Some(r#"["invalid-tenant-fixture-private","invalid-tenant-fixture-private"]"#),
+            "fixture_assertion_set_invalid: actors.b.fixtures.tenants",
+        ),
+        // The path or the query as a whole is invalid.
+        (
+            "CASE",
+            Some(r#""invalid-tenant-fixture-private/2""#),
+            "request_path_invalid: requests.read for actors.b",
+        ),
+        (
+            "FILTER",
+            Some(&long),
+            "query_value_exceeds_limit: requests.read for actors.b",
         ),
     ] {
+        let binding = FIXTURE_ACTORS[1].env(binding);
         let mut run = command(&temp, &p, Some(&server));
         for actor in &FIXTURE_ACTORS {
             run.envs(actor.bindings());
         }
         if let Some(value) = value {
-            run.env(&tenant_binding, value);
+            run.env(&binding, value);
         } else {
-            run.env_remove(&tenant_binding);
+            run.env_remove(&binding);
         }
         let output = run.args(["--output", "invalid.json"]).output().unwrap();
         assert_fixture_preflight_failure(&output, reason);
@@ -1578,8 +1709,15 @@ fn actor_fixture_preview_rejects_unknown_references_and_invalid_pointers() {
     let mut invalid_pointer = actor_fixture_plan();
     invalid_pointer["requests"]["read"]["expect_fields"][1]["pointer"] = json!("/bad~2escape");
     for (invalid, reason) in [
-        (unknown, "fixture_reference_unknown"),
-        (wrong_type, "fixture_request_scalar_required"),
+        // The unknown name is not repeated: a value could have been pasted there.
+        (
+            unknown,
+            "fixture_reference_unknown: requests.read for actors.b",
+        ),
+        (
+            wrong_type,
+            "fixture_request_scalar_required: actors.b.fixtures.filter",
+        ),
         (
             invalid_pointer,
             "invalid_workload_structure: requests.read.expect_fields[1]: \

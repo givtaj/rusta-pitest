@@ -155,9 +155,10 @@ Releases up to alpha.12 accept whole numbers only.
 ### Plan errors
 
 A plan that cannot run is refused before any request is sent, with a stable
-code, the field's place in the plan, and what it accepts. Values found in the
-plan are never repeated, because a plan can hold private literal query values;
-only authored IDs, which reports show anyway, are named.
+code, the field's place in the plan, and what it accepts. Of the plan's own
+content, only names, limits and counts are shown, such as an actor's or a
+header's name. Other values are never repeated, because a plan can hold private
+literal query values.
 
 ```text
 Workload preflight failed: invalid_workload_structure: phases[0].rates.load: expected a number of arrivals per second from 0 to 2000 with at most 6 decimal places, such as 0.25 for one arrival every 4 seconds; found a negative number
@@ -202,11 +203,18 @@ value must include its `Bearer ` prefix. Every environment binding, including
 secrets provide: when `NAME` is not set, `NAME_FILE` may name a file of at most
 64 KiB that holds the value, with trailing line breaks removed. Setting both
 fails with `environment_and_file_both_set`, and an unreadable file with
-`environment_file_unreadable`, before setup or measured traffic. Cookie and CSRF values are supplied
-separately for each actor. Transport/host overrides and case-insensitive header
-collisions are refused, including collisions with `content_type` or
-`idempotency_key_env`. There are at most 64 headers, 8192 bytes per value, and
-65536 total header-name/value bytes per prepared request.
+`environment_file_unreadable`, before setup or measured traffic. When a private
+value is missing or malformed, the message names its place in the plan but not
+the variable that stands there, as in
+`header_environment_missing: actors.alice.headers_env.Cookie`. When the value
+makes the path, the query or all headers together invalid, the message names the
+request and the actor, as in
+`request_path_invalid: requests.read for actors.alice`. The value itself is
+never shown. Up to alpha.14 these messages hold only the code. Cookie and CSRF
+values are supplied separately for each actor. Transport/host overrides and
+case-insensitive header collisions are refused, including collisions with
+`content_type` or `idempotency_key_env`. There are at most 64 headers, 8192 bytes
+per value, and 65536 total header-name/value bytes per prepared request.
 
 Bindings are snapshots loaded once before setup. Cookie values are static;
 `Set-Cookie` is ignored. There is no automatic login, cookie jar, token refresh,

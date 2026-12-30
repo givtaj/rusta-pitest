@@ -1124,6 +1124,19 @@ fn required_pairs(plan: &Plan) -> BTreeSet<(String, String)> {
     pairs
 }
 
+/// Say which actor and request of the plan an error is about. One about a part of
+/// either names it as `actor.…` or `request.…`, which is its place in a capacity
+/// plan; the code before the first colon stays as it is.
+fn in_plan(error: String, actor: &str, request: &str) -> String {
+    if let Some((code, value)) = error.split_once(": actor.") {
+        format!("{code}: actors.{actor}.{value}")
+    } else if let Some((code, value)) = error.split_once(": request.") {
+        format!("{code}: requests.{request}.{value}")
+    } else {
+        format!("{error}: requests.{request} for actors.{actor}")
+    }
+}
+
 fn prepare(plan: &Plan, options: &Options) -> Result<Prepared, String> {
     let pairs = required_pairs(plan);
     if pairs.len() > MAX_PREPARED_PAIRS {
@@ -1145,6 +1158,7 @@ fn prepare(plan: &Plan, options: &Options) -> Result<Prepared, String> {
     }
     let placeholder = Url::parse("http://preview.invalid/").expect("static URL");
     let base = options.base_url.as_ref().unwrap_or(&placeholder);
+    workload_http::check_base(base)?;
     let root = options
         .plan
         .parent()
@@ -1153,8 +1167,12 @@ fn prepare(plan: &Plan, options: &Options) -> Result<Prepared, String> {
     let mut actors = BTreeMap::new();
     let mut prepared = Prepared::new();
     for (actor, request) in pairs {
+        let named = |error| in_plan(error, &actor, &request);
         let actor_bindings = match actors.entry(actor.clone()) {
-            Entry::Vacant(entry) => entry.insert(plan.actors[&actor].bind(options.execute)?),
+            Entry::Vacant(entry) => {
+                let bound = plan.actors[&actor].bind(options.execute);
+                entry.insert(bound.map_err(named)?)
+            }
             Entry::Occupied(entry) => entry.into_mut(),
         };
         let operation = workload_http::prepare(
@@ -1163,7 +1181,8 @@ fn prepare(plan: &Plan, options: &Options) -> Result<Prepared, String> {
             &plan.requests[&request],
             root,
             options.allow_writes || !options.execute,
-        )?;
+        )
+        .map_err(named)?;
         prepared.insert((actor, request), Arc::new(operation));
     }
     Ok(prepared)
@@ -3080,7 +3099,7 @@ mod tests {
         let (plan, options) = direct_plan(refused).unwrap();
         assert_eq!(
             run_plan(plan, options, fake_http).await.err().unwrap(),
-            "write_execution_requires_opt_in"
+            "write_execution_requires_opt_in: requests.direct for actors.a000"
         );
         let mut file = RequestSpec::literal("POST", "/write", Vec::new());
         file.body_file = Some("body.json".into());
