@@ -651,3 +651,10 @@ Contributions and bug reports are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md
 for the development workflow. Report suspected vulnerabilities through the
 private channel in [SECURITY.md](SECURITY.md). The project is licensed under
 [Apache 2.0](LICENSE); release archives also carry dependency license notices.
+
+## Questions and problems
+
+[Open an issue on GitHub](https://github.com/givtaj/rusta-pitest/issues/new).
+Everyone can read it, so leave out passwords and private data.
+
+We read every message, but we can't promise an answer or a date.

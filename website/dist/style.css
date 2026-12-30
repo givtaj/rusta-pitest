@@ -1018,6 +1018,7 @@ details p {
   padding-block: 50px 70px;
   border-top: 1px solid var(--line);
   grid-template-columns: 1fr 1fr;
+  align-items: start;
 }
 .status h2 {
   font-size: 1.58rem;
