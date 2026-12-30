@@ -34,27 +34,15 @@ jobs:
     name: macOS 26
     if: contains(github.event.head_commit.message, 'Mac')
     runs-on: macos-26
-    timeout-minutes: 75
+    timeout-minutes: 12
     steps:
       - name: Fetch the reader's lines and the scripts that type them
         run: |
           mkdir "$RUNNER_TEMP/kit" "$RUNNER_TEMP/pictures"
-          for file in type.py mac.sh mac-browser.sh browser.py words.swift mac-curl.txt mac-source.txt mac-cargo-install.txt; do curl -fsSL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/first-try/$file" -o "$RUNNER_TEMP/kit/$file"; done
-      - name: The download with a browser
-        timeout-minutes: 18
-        run: bash "$RUNNER_TEMP/kit/mac-browser.sh" "$RUNNER_TEMP/kit" "$RUNNER_TEMP/pictures"
-      - name: The download with curl
-        if: always() && contains(github.event.head_commit.message, 'four ways')
-        timeout-minutes: 5
-        run: bash "$RUNNER_TEMP/kit/mac.sh" "$RUNNER_TEMP/kit" mac-curl
-      - name: The source checkout
-        if: always() && contains(github.event.head_commit.message, 'four ways')
-        timeout-minutes: 20
-        run: bash "$RUNNER_TEMP/kit/mac.sh" "$RUNNER_TEMP/kit" mac-source
-      - name: cargo install
-        if: always() && contains(github.event.head_commit.message, 'four ways')
-        timeout-minutes: 25
-        run: bash "$RUNNER_TEMP/kit/mac.sh" "$RUNNER_TEMP/kit" mac-cargo-install
+          for file in type.py mac.sh mac-website.sh words.swift mac-website.txt; do curl -fsSL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/first-try/$file" -o "$RUNNER_TEMP/kit/$file"; done
+      - name: The website's one command
+        timeout-minutes: 8
+        run: bash "$RUNNER_TEMP/kit/mac-website.sh" "$RUNNER_TEMP/kit" "$RUNNER_TEMP/pictures"
       - name: Keep the pictures
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
