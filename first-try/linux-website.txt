@@ -1,0 +1,10 @@
+A=rusta-pitest-v0.1.0-alpha.14-x86_64-unknown-linux-gnu
+B=https://github.com/givtaj/rusta-pitest/releases/download/v0.1.0-alpha.14
+curl -fsSL -O "$B/$A.tar.gz" -O "$B/SHA256SUMS" && grep "$A" SHA256SUMS | sha256sum -c - && tar -xzf "$A.tar.gz" && cd "$A" && ./rusta-pitest demo
+sudo apt update
+sudo apt install -y curl
+A=rusta-pitest-v0.1.0-alpha.14-x86_64-unknown-linux-gnu
+B=https://github.com/givtaj/rusta-pitest/releases/download/v0.1.0-alpha.14
+curl -fsSL -O "$B/$A.tar.gz" -O "$B/SHA256SUMS" && grep "$A" SHA256SUMS | sha256sum -c - && tar -xzf "$A.tar.gz" && cd "$A" && ./rusta-pitest demo
+./rusta-pitest demo --expect-status 204
+echo $?

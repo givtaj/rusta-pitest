@@ -1,0 +1,8 @@
+sudo apt update
+sudo apt install -y curl git
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+1
+. "$HOME/.cargo/env"
+git clone https://github.com/givtaj/rusta-pitest.git
+cd rusta-pitest
+cargo run --locked -- demo

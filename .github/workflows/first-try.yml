@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        way: [linux, linux-docker, linux-source, linux-cargo-install]
+        way: [linux-source-no-compiler, linux-website]
     steps:
       - name: Fetch the reader's lines and the script that types them
         run: |

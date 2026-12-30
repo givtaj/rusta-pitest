@@ -1,0 +1,5 @@
+A=rusta-pitest-v0.1.0-alpha.14-aarch64-apple-darwin
+B=https://github.com/givtaj/rusta-pitest/releases/download/v0.1.0-alpha.14
+curl -fsSL -O "$B/$A.tar.gz" -O "$B/SHA256SUMS" && grep "$A" SHA256SUMS | shasum -a 256 -c - && tar -xzf "$A.tar.gz" && cd "$A" && ./rusta-pitest demo
+./rusta-pitest demo --expect-status 204
+echo $?
