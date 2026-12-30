@@ -2,9 +2,8 @@
 //!
 //! Header and cookie values are treated as secrets: they are never echoed in
 //! errors, terminal output or reports. Only lowercase header names are recorded.
-//! Arguments are read as plain strings and checked here, because a clap value
-//! parser would repeat a rejected value, credential included, in its error.
-//! File paths are not repeated either, since one may be a misplaced secret.
+//! An error names the option and its position and repeats nothing that was typed,
+//! no name, variable or path either: any of them may be a misplaced secret.
 
 use std::{collections::BTreeMap, path::Path};
 
@@ -73,16 +72,14 @@ impl HeaderOptions {
             let position = index + 1;
             let (name, variable) = split_binding("--header-env", position, binding)?;
             let name = header_name("--header-env", position, name)?;
-            let value = read_env(&env, "--header-env", name.as_str(), variable)?;
-            headers.insert(name, &value, || {
-                format!("environment variable {variable} (--header-env)")
-            })?;
+            let value = read_env(&env, "--header-env", position, variable)?;
+            headers.insert(name, &value, || format!("--header-env {position}"))?;
         }
         for (index, binding) in self.header_file.iter().enumerate() {
             let position = index + 1;
             let (name, path) = split_file_binding("--header-file", position, binding)?;
             let name = header_name("--header-file", position, name)?;
-            let value = read_file("--header-file", name.as_str(), path)?;
+            let value = read_file("--header-file", position, path)?;
             headers.insert(name, &value, || format!("--header-file {position}"))?;
         }
 
@@ -93,40 +90,21 @@ impl HeaderOptions {
                 format!("--cookie {position} must be NAME=VALUE; cookie files are not supported")
             })?;
             let name = cookie_name("--cookie", position, name)?;
-            if !cookie::valid_value(value) {
-                return Err(format!(
-                    "--cookie {name} needs a nonempty, unquoted value without spaces, \
-                     commas, semicolons or backslashes"
-                ));
-            }
-            add_cookie(&mut cookies, name, value.to_owned())?;
+            add_cookie(&mut cookies, "--cookie", position, name, value.to_owned())?;
         }
         for (index, binding) in self.cookie_env.iter().enumerate() {
             let position = index + 1;
             let (name, variable) = split_binding("--cookie-env", position, binding)?;
             let name = cookie_name("--cookie-env", position, name)?;
-            let value = read_env(&env, "--cookie-env", name, variable)?;
-            if !cookie::valid_value(&value) {
-                return Err(format!(
-                    "environment variable {variable} (--cookie-env {name}) must hold only the \
-                     cookie value: nonempty and unquoted, without spaces, commas, semicolons \
-                     or backslashes"
-                ));
-            }
-            add_cookie(&mut cookies, name, value)?;
+            let value = read_env(&env, "--cookie-env", position, variable)?;
+            add_cookie(&mut cookies, "--cookie-env", position, name, value)?;
         }
         for (index, binding) in self.cookie_file.iter().enumerate() {
             let position = index + 1;
             let (name, path) = split_file_binding("--cookie-file", position, binding)?;
             let name = cookie_name("--cookie-file", position, name)?;
-            let value = read_file("--cookie-file", name, path)?;
-            if !cookie::valid_value(&value) {
-                return Err(format!(
-                    "--cookie-file {name}: the file must hold only the cookie value: nonempty \
-                     and unquoted, without spaces, commas, semicolons or backslashes"
-                ));
-            }
-            add_cookie(&mut cookies, name, value)?;
+            let value = read_file("--cookie-file", position, path)?;
+            add_cookie(&mut cookies, "--cookie-file", position, name, value)?;
         }
         if !cookies.is_empty() {
             if headers.map.contains_key(COOKIE) {
@@ -189,8 +167,7 @@ struct Headers {
 }
 
 impl Headers {
-    /// Add one header. `source` names where the value came from without
-    /// repeating it.
+    /// Add one header. `source` names the option and position it came from.
     fn insert(
         &mut self,
         name: HeaderName,
@@ -198,20 +175,20 @@ impl Headers {
         source: impl Fn() -> String,
     ) -> Result<(), String> {
         if self.map.contains_key(&name) {
-            return Err(format!("the {name} header is given more than once"));
+            return Err(format!("{} sets a header that is already given", source()));
         }
         if value.is_empty() {
-            return Err(format!("{} has an empty {name} value", source()));
+            return Err(format!("{}: the value is empty", source()));
         }
         if value.len() > MAX_HEADER_VALUE_BYTES {
             return Err(format!(
-                "{} has a {name} value over {MAX_HEADER_VALUE_BYTES} bytes",
+                "{}: the value is over {MAX_HEADER_VALUE_BYTES} bytes",
                 source()
             ));
         }
         let mut value = HeaderValue::from_str(value).map_err(|_| {
             format!(
-                "{} has a {name} value with characters a header cannot carry \
+                "{}: the value has characters a header cannot carry \
                  (use printable ASCII; no line breaks)",
                 source()
             )
@@ -229,12 +206,11 @@ impl Headers {
 }
 
 fn header_name(option: &str, position: usize, name: &str) -> Result<HeaderName, String> {
-    // An invalid name is not repeated: it may be a misplaced credential.
     let name = HeaderName::from_bytes(name.as_bytes())
         .map_err(|_| format!("{option} {position} does not start with a valid header name"))?;
     if reserved(&name) {
         return Err(format!(
-            "{option} cannot set {name}; the client manages that header"
+            "{option} {position} sets a header that the client manages itself"
         ));
     }
     Ok(name)
@@ -258,8 +234,6 @@ fn split_binding<'a>(
     let (name, variable) = binding
         .split_once('=')
         .ok_or_else(|| format!("{option} {position} must be NAME=ENV_VAR"))?;
-    // A binding names a variable; it never holds the secret itself, so a
-    // value that is not a variable name is not repeated.
     if !valid_env_name(variable) {
         return Err(format!(
             "{option} {position} must name an environment variable after '=' \
@@ -283,37 +257,48 @@ fn split_file_binding<'a>(
 fn read_env(
     env: &impl Fn(&str) -> Option<std::ffi::OsString>,
     option: &str,
-    name: &str,
+    position: usize,
     variable: &str,
 ) -> Result<String, String> {
-    let file = secret::file_variable(variable);
     secret::env_or_file_with(variable, env).map_err(|error| match error {
         SecretError::Missing => format!(
-            "{option} {name}: environment variable {variable} is not set or is not UTF-8, \
-             and {file} does not name a file"
+            "{option} {position}: the environment variable named after '=' is not set or is not \
+             UTF-8, and the same name with _FILE is not set either; give the variable's name, \
+             not its value"
         ),
-        SecretError::Ambiguous => {
-            format!("{option} {name}: both {variable} and {file} are set; set only one")
-        }
+        SecretError::Ambiguous => format!(
+            "{option} {position}: the environment variable named after '=' and the same name \
+             with _FILE are both set; set only one"
+        ),
         problem => format!(
-            "{option} {name}: the file named by {file} {}",
+            "{option} {position}: the file named by the _FILE variable {}",
             problem.file_problem()
         ),
     })
 }
 
-fn read_file(option: &str, name: &str, path: &str) -> Result<String, String> {
+fn read_file(option: &str, position: usize, path: &str) -> Result<String, String> {
     secret::read_file(Path::new(path))
-        .map_err(|problem| format!("{option} {name}: the file {}", problem.file_problem()))
+        .map_err(|problem| format!("{option} {position}: the file {}", problem.file_problem()))
 }
 
 fn add_cookie(
     cookies: &mut BTreeMap<String, String>,
+    option: &str,
+    position: usize,
     name: &str,
     value: String,
 ) -> Result<(), String> {
+    if !cookie::valid_value(&value) {
+        return Err(format!(
+            "{option} {position}: the cookie value must be nonempty and unquoted, without \
+             spaces, commas, semicolons or backslashes"
+        ));
+    }
     if cookies.insert(name.to_owned(), value).is_some() {
-        return Err(format!("the {name} cookie is given more than once"));
+        return Err(format!(
+            "{option} {position} sets a cookie that is already given"
+        ));
     }
     Ok(())
 }
@@ -409,7 +394,7 @@ mod tests {
     }
 
     #[test]
-    fn errors_never_repeat_values() {
+    fn errors_never_repeat_what_was_typed() {
         let cases = [
             options(&[SECRET], &[], &[], &[]),
             options(&[&format!("{SECRET} x: y")], &[], &[], &[]),
@@ -424,35 +409,55 @@ mod tests {
             options(&[&format!("Host: {SECRET}")], &[], &[], &[]),
             options(&[&format!("Set-Cookie: {SECRET}")], &[], &[], &[]),
             options(&[&format!("X-A: {SECRET}"), "x-a: two"], &[], &[], &[]),
+            options(&[&format!("{SECRET}:")], &[], &[], &[]),
+            options(
+                &[&format!("{SECRET}: a"), &format!("{SECRET}: b")],
+                &[],
+                &[],
+                &[],
+            ),
             options(&[], &[&format!("X-Key={SECRET}-not-a-name")], &[], &[]),
             options(&[], &[SECRET], &[], &[]),
-            options(&[], &["X-Key=MISSING"], &[], &[]),
-            options(&[], &["X-Key=EMPTY"], &[], &[]),
+            options(&[], &[&format!("X-Key={SECRET}")], &[], &[]),
+            options(&[], &[&format!("{SECRET}=MISSING")], &[], &[]),
+            options(&[], &[&format!("{SECRET}=EMPTY")], &[], &[]),
+            options(&[], &[&format!("{SECRET}=BOTH")], &[], &[]),
+            options(&[], &[&format!("{SECRET}=UNREADABLE")], &[], &[]),
             options(&[], &[], &[SECRET], &[]),
             options(&[], &[], &[&format!("token={SECRET} x")], &[]),
             options(&[], &[], &[&format!("token=\"{SECRET}\"")], &[]),
             options(&[], &[], &[&format!("{SECRET};x=1")], &[]),
+            options(&[], &[], &[&format!("{SECRET}=")], &[]),
             options(&[], &[], &["token=a", &format!("token={SECRET}")], &[]),
-            options(&[], &[], &[], &["token=WITH_SPACE"]),
-            options(&[], &[], &[], &["token=MISSING"]),
-            options(&[], &[], &[], &["token=EMPTY"]),
+            options(
+                &[],
+                &[],
+                &[&format!("{SECRET}=a"), &format!("{SECRET}=b")],
+                &[],
+            ),
+            options(&[], &[], &[], &[&format!("{SECRET}=WITH_SPACE")]),
+            options(&[], &[], &[], &[&format!("token={SECRET}")]),
+            options(&[], &[], &[], &[&format!("{SECRET}=MISSING")]),
+            options(&[], &[], &[], &[&format!("{SECRET}=EMPTY")]),
             options(&[], &[], &[], &[&format!("token={SECRET}=")]),
             options(&[&format!("Cookie: a={SECRET}")], &[], &["b=1"], &[]),
             options(&[], &[], &["token=1"], &["token=API_TOKEN"]),
         ];
         for case in cases {
-            let error = resolve(&case).unwrap_err();
-            assert!(!error.contains(SECRET), "{error}");
+            // Header names are lowercase, so the case is ignored.
+            let error = resolve(&case).unwrap_err().to_lowercase();
+            assert!(!error.contains(&SECRET.to_lowercase()), "{error}");
             assert!(!error.contains("aaaa"), "{error}");
         }
     }
 
     #[test]
-    fn errors_name_the_option_and_variable() {
+    fn errors_name_the_option_and_its_position() {
         assert_eq!(
             resolve(&options(&[], &[], &[], &["token=MISSING"])).unwrap_err(),
-            "--cookie-env token: environment variable MISSING is not set or is not UTF-8, \
-             and MISSING_FILE does not name a file"
+            "--cookie-env 1: the environment variable named after '=' is not set or is not \
+             UTF-8, and the same name with _FILE is not set either; give the variable's name, \
+             not its value"
         );
         assert_eq!(
             resolve(&options(&["X-A: 1", "nocolon"], &[], &[], &[])).unwrap_err(),
@@ -460,11 +465,16 @@ mod tests {
         );
         assert_eq!(
             resolve(&options(&["Host: example.com"], &[], &[], &[])).unwrap_err(),
-            "--header cannot set host; the client manages that header"
+            "--header 1 sets a header that the client manages itself"
         );
         assert_eq!(
             resolve(&options(&[], &[], &["token=1"], &["token=API_TOKEN"])).unwrap_err(),
-            "the token cookie is given more than once"
+            "--cookie-env 1 sets a cookie that is already given"
+        );
+        // As in CI, where a secret that is not set arrives as an empty variable.
+        assert_eq!(
+            resolve(&options(&[], &["X-Key=EMPTY"], &[], &[])).unwrap_err(),
+            "--header-env 1: the value is empty"
         );
         assert_eq!(
             resolve(&options(&["cookie: a=1"], &[], &["b=1"], &[])).unwrap_err(),
@@ -498,12 +508,12 @@ mod tests {
             (
                 vec![format!("X-Key={missing}")],
                 vec![],
-                "--header-file x-key: the file cannot be read".to_owned(),
+                "--header-file 1: the file cannot be read".to_owned(),
             ),
             (
                 vec![format!("X-Key={SECRET}")],
                 vec![],
-                "--header-file x-key: the file cannot be read".to_owned(),
+                "--header-file 1: the file cannot be read".to_owned(),
             ),
             (
                 vec!["X-Key=".to_owned()],
@@ -513,8 +523,8 @@ mod tests {
             (
                 vec![],
                 vec![format!("token={spaced}")],
-                "--cookie-file token: the file must hold only the cookie value: nonempty and \
-                 unquoted, without spaces, commas, semicolons or backslashes"
+                "--cookie-file 1: the cookie value must be nonempty and unquoted, without \
+                 spaces, commas, semicolons or backslashes"
                     .to_owned(),
             ),
         ] {
@@ -527,11 +537,13 @@ mod tests {
         }
         cases.push((
             options(&[], &["X-Key=BOTH"], &[], &[]),
-            "--header-env x-key: both BOTH and BOTH_FILE are set; set only one".to_owned(),
+            "--header-env 1: the environment variable named after '=' and the same name with \
+             _FILE are both set; set only one"
+                .to_owned(),
         ));
         cases.push((
             options(&[], &["X-Key=UNREADABLE"], &[], &[]),
-            "--header-env x-key: the file named by UNREADABLE_FILE cannot be read".to_owned(),
+            "--header-env 1: the file named by the _FILE variable cannot be read".to_owned(),
         ));
         for (case, message) in cases {
             let error = resolve(&case).unwrap_err();

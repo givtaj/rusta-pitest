@@ -798,7 +798,7 @@ fn header_and_cookie_values_can_come_from_files() {
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     let error = stderr(&output);
     assert!(
-        error.contains("--header-file authorization: the file cannot be read"),
+        error.contains("--header-file 1: the file cannot be read"),
         "{error}"
     );
     assert!(!error.contains("file-path-private"), "{error}");

@@ -735,6 +735,139 @@ fn invalid_headers_and_cookies_fail_before_connecting_without_repeating_values()
     }
 }
 
+/// Each command holds a typing mistake and a secret: a word, or a number such
+/// as a one-time code. The error says what is wrong without the secret, and no
+/// file is left where the report would go.
+#[test]
+fn a_refused_command_never_repeats_what_was_typed() {
+    const URL: &str = "http://127.0.0.1:9/";
+    let folder = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("refused-commands");
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let report = folder.join("report.json");
+    let quotes = "put quotes around a value with a space in it, such as 'Name: value'";
+    let not_a_variable = "1: the environment variable named after '=' is not set";
+    let cases: [(&[&str], &str); 17] = [
+        (
+            &["get", URL, "-H", "X-Key:", "typed-secret"],
+            "unexpected argument '[hidden]' found",
+        ),
+        (&["get", URL, "-H", "X-Key:", "typed-secret"], quotes),
+        (&["demo", "0471193"], "unexpected argument '[hidden]' found"),
+        (
+            &["get", "127.0.0.1:9/?key=typed-secret"],
+            "'[hidden]' for '<URL>': relative URL without a base; expected an absolute http://",
+        ),
+        (
+            &["http://127.0.0.1:9/?key=typed-secret"],
+            "unrecognized subcommand '[hidden]'",
+        ),
+        (
+            &["post", URL, "--json", "{\"key\": \"typed-secret\""],
+            "invalid value '[hidden]' for '--json <JSON>': invalid JSON",
+        ),
+        (
+            &["post", URL, "--json", "0471193"],
+            "invalid value '[hidden]' for '--json <JSON>': invalid JSON",
+        ),
+        (
+            &["get", URL, "--header-env", "X-Key=typed_secret"],
+            not_a_variable,
+        ),
+        (
+            &["get", URL, "--cookie-env", "session=typed_secret"],
+            not_a_variable,
+        ),
+        (
+            &["get", URL, "--cookie-env", "typed-secret=RUSTA_TEST_UNSET"],
+            not_a_variable,
+        ),
+        (
+            &["get", URL, "--timeout-ms", "typed-secret"],
+            "invalid value '[hidden]' for '--timeout-ms <TIMEOUT_MS>'",
+        ),
+        (
+            &["target", "typed-secret"],
+            "invalid value '[hidden]' for '<TARGET>': unknown target",
+        ),
+        (
+            &["suite", "run", "suite.json", "--fixture", "typed-secret"],
+            "invalid value '[hidden]' for '--fixture <FIXTURES>': expected NAME=VALUE",
+        ),
+        (
+            &["get", URL, "--api-key=typed-secret"],
+            "unexpected argument '--api-key' found",
+        ),
+        (
+            &["get", URL, "--api-key:typed-secret"],
+            "unexpected argument '[hidden]' found",
+        ),
+        (
+            &["get", URL, "--api-key0471193"],
+            "unexpected argument '[hidden]' found",
+        ),
+        (
+            &["get", "--", URL, "--api-key=typed-secret"],
+            "unexpected argument '[hidden]' found",
+        ),
+    ];
+    for (args, expected) in cases {
+        let mut command = vec!["--output", report.to_str().unwrap()];
+        command.extend(args);
+        let output = run(&command);
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+        assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains(expected), "{args:?}: {error}");
+        for typed in ["secret", "0471193"] {
+            assert!(!error.contains(typed), "{args:?}: {error}");
+        }
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0, "{args:?}");
+    }
+}
+
+/// The name of a mistyped option stays, and so does what clap itself says about
+/// a number or a missing value. A hidden text comes with a tip.
+#[test]
+fn a_refused_command_still_says_what_helps() {
+    let cases: [(&[&str], &str); 8] = [
+        (&["--reqests", "5"], "unexpected argument '--reqests' found"),
+        (
+            &["--reqests", "5"],
+            "a similar argument exists: '--requests'",
+        ),
+        (
+            &["--expected-status-code", "200"],
+            "unexpected argument '--expected-status-code' found",
+        ),
+        (
+            &["--requests", "0"],
+            "'[hidden]' for '--requests <REQUESTS>': 0 is not in 1..=",
+        ),
+        (
+            &["--requests", "-1"],
+            "put '=' between an option and its value, such as --name=value",
+        ),
+        (
+            &["--requests", ""],
+            "'' for '--requests <REQUESTS>': cannot parse integer from empty string",
+        ),
+        (
+            &["--requests"],
+            "a value is required for '--requests <REQUESTS>'",
+        ),
+        (&[""], "unexpected argument '' found"),
+    ];
+    for (args, expected) in cases {
+        let mut command = vec!["get", "http://127.0.0.1:9/"];
+        command.extend(args);
+        let output = run(&command);
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains(expected), "{args:?}: {error}");
+    }
+}
+
 #[test]
 fn invalid_configuration_is_rejected_before_connecting() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1227,6 +1360,8 @@ fn wizard_sleepapi_profile_runs_all_four_routes_with_scenario_defaults() {
     );
     assert_eq!(requests.len(), 8);
     let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Enter one of the scenarios above."));
+    assert!(!stdout.contains("not-a-scenario"), "{stdout}");
     for (index, path) in [
         "/sleep/tokio",
         "/sleep/tokio-spawn",

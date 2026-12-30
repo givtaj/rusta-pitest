@@ -48,7 +48,7 @@ published image for Linux x86_64 and arm64.
 saving reports and building the image yourself.
 
 ```sh
-docker run --rm ghcr.io/givtaj/rusta-pitest:main demo
+docker run --rm ghcr.io/givtaj/rusta-pitest:latest demo
 ```
 
 ## Preview a workload
@@ -86,22 +86,22 @@ To execute all 32 requests against a local fixture, follow the
 
 From [GitHub Releases](https://github.com/givtaj/rusta-pitest/releases),
 download `SHA256SUMS` and the archive for your platform from the same release.
-Choose `v0.1.0-alpha.13` when its archives are listed. Until then, use the
-[published alpha.12](https://github.com/givtaj/rusta-pitest/releases/tag/v0.1.0-alpha.12),
-which has `--rate` and the `inconclusive` verdict but not headers, cookies,
-file secrets or the `Result:` line, or build from this source checkout. The
+Choose `v0.1.0-alpha.14` when its archives are listed. Until then, use the
+[published alpha.13](https://github.com/givtaj/rusta-pitest/releases/tag/v0.1.0-alpha.13),
+which prints the measurements of a single request without the verdict line and
+has no demo in its wizard, or build from this source checkout. The
 Linux x86_64 binary requires Ubuntu 24.04 or a compatible glibc environment.
 The macOS binary targets Apple silicon. CLI options and JSON report schemas may
 change in later alpha versions.
 
 Compute the digest with the command for your platform. If you downloaded
-alpha.12, substitute `alpha.12` in the archive filename.
+alpha.13, substitute `alpha.13` in the archive filename.
 
 ```sh
 # macOS arm64
-shasum -a 256 rusta-pitest-v0.1.0-alpha.13-aarch64-apple-darwin.tar.gz
+shasum -a 256 rusta-pitest-v0.1.0-alpha.14-aarch64-apple-darwin.tar.gz
 # Linux x86_64
-sha256sum rusta-pitest-v0.1.0-alpha.13-x86_64-unknown-linux-gnu.tar.gz
+sha256sum rusta-pitest-v0.1.0-alpha.14-x86_64-unknown-linux-gnu.tar.gz
 ```
 
 Compare the complete digest and filename with the matching line in
@@ -115,7 +115,7 @@ current stable Rust toolchain.
 
 ```sh
 cargo install --locked --git https://github.com/givtaj/rusta-pitest.git \
-  --tag v0.1.0-alpha.13 rusta-pitest
+  --tag v0.1.0-alpha.14 rusta-pitest
 rusta-pitest --version
 ```
 
@@ -123,7 +123,7 @@ This alpha is distributed through GitHub; no crates.io publication is required.
 The repository development examples below use `cargo run --release -- ...`;
 after installation, use `rusta-pitest ...` with the same arguments.
 
-See the [alpha.13 release notes](docs/releases/v0.1.0-alpha.13.md),
+See the [alpha.14 release notes](docs/releases/v0.1.0-alpha.14.md),
 [release thresholds](docs/release-policy.md), and [changelog](CHANGELOG.md).
 The release thresholds govern release quality. Authored workloads additionally
 provide per-run latency and failure thresholds; direct benchmarks and generated
@@ -146,11 +146,10 @@ API_URL='http://127.0.0.1:8000/health'
 From the source checkout, use
 `cargo run --locked -- get "$API_URL" --expect-status 200` with the same URL.
 
-For a single request, builds newer than alpha.13 print the verdict first, such
-as `PASS — GET /health returned 200 (expected 200)`, followed by the
-measurements. Alpha.13 starts with the measurements. The CLI exits with code `0` when the
-response matches. To try a check with a temporary server, follow the local
-example below.
+A single request prints its verdict first, such as
+`PASS — GET /health returned 200 (expected 200)`, followed by the measurements.
+The CLI exits with code `0` when the response matches. To try a check with a
+temporary server, follow the local example below.
 
 ### APIs that need a token or a session cookie
 
@@ -439,8 +438,9 @@ be given only once. The runner refuses headers it manages itself (`Host`,
 `TE`, `Upgrade` and similar) and `Set-Cookie`. Values must be printable ASCII;
 cookie values follow the unquoted RFC 6265 grammar (no spaces, quotes, commas,
 semicolons or backslashes). There are at most 64 headers and 8192 bytes per
-value. Errors name the option and variable, never the value or a file's path,
-and exit `2` before any request is sent. Values typed with `-H` or `--cookie` stay in your
+value. A refused header or cookie exits `2` before any request is sent. From
+alpha.14, the error names the option and its position, never what was typed.
+Values typed with `-H` or `--cookie` stay in your
 shell history; prefer the `-env` forms for credentials. There is no login
 step, cookie jar or token refresh: `Set-Cookie` responses are ignored.
 OpenAPI suites bind declared security schemes with `--auth-env`, and workload

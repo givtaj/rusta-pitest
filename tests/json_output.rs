@@ -576,7 +576,7 @@ fn invalid_output_destinations_and_non_benchmark_commands_fail_without_traffic()
         (
             vec!["get", url.as_str(), "--output", "check-{date}.json"],
             2,
-            "--output has an unknown placeholder {date}; use {run_id} or {time}",
+            "--output has an unknown placeholder; use {run_id} or {time}",
         ),
         (
             vec!["catalogue", "--output", "result.json"],

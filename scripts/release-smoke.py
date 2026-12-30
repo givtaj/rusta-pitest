@@ -294,6 +294,9 @@ def main():
             document, metrics = report("get", ["get", f"{origin}/ok?token=smoke-secret", "-n", "100", "-c", "4"], count=100)
             assert metrics["succeeded"] == 100
             assert "smoke-secret" not in json.dumps(document)
+            verdict = run(["get", f"{origin}/ok?token=smoke-secret"]).stdout.splitlines()[0]
+            assert verdict.startswith("PASS") and "GET /ok returned 200" in verdict, verdict
+            assert "smoke-secret" not in verdict
             _, metrics = report("post", ["post", f"{origin}/echo", "--json", '{"message":"alpha"}', "-n", "3", "-c", "2"], count=3)
             assert metrics["succeeded"] == 3
             posts = [json.loads(body) for method, path, body in requests if method == "POST" and path == "/echo"]
@@ -408,8 +411,12 @@ def main():
             before = len(requests)
             result = run(file_arguments, expected=2,
                          environment={**file_environment, "RUSTA_SMOKE_API_KEY": "set-too"})
-            assert "RUSTA_SMOKE_API_KEY_FILE" in result.stderr and "set-too" not in result.stderr
-            assert len(requests) == before, "NAME and NAME_FILE both set must fail before traffic"
+            assert "are both set; set only one" in result.stderr and "set-too" not in result.stderr
+            for mistyped in (["rusta-smoke-typed"], ["--timeout-ms", "rusta-smoke-typed"],
+                             ["--cookie-env", "session=rusta_smoke_typed"]):
+                result = run(["get", f"{origin}/ok", *mistyped], expected=2)
+                assert "smoke" not in result.stdout + result.stderr, result.stderr
+            assert len(requests) == before, "a refused command must send no traffic"
 
             # Every run ends with a Result line on stderr naming the run ID
             # that the report and the {run_id} and {time} filenames carry.
@@ -432,7 +439,7 @@ def main():
             assert json.loads((directory / stamped[0]).read_text())["run_id"] == run_id
             before = len(requests)
             result = run(["get", f"{origin}/ok", "--output", "run-{date}.json"], expected=2)
-            assert "unknown placeholder {date}" in result.stderr and "Result:" not in result.stderr
+            assert "unknown placeholder" in result.stderr and "Result:" not in result.stderr
             assert len(requests) == before and not list(directory.glob("run-{date}*")), (
                 "an unknown --output placeholder must fail before traffic")
             print("File secrets and run IDs verified: header, cookie and NAME_FILE values reached "

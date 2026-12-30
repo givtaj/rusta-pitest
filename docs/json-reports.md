@@ -130,7 +130,7 @@ Cancelled wizard runs create no files. `--output` with `catalogue` or
 results. An interrupted profile process, or direct run without `--rate`, does not
 publish a completed report and may leave a `.rusta-pitest-*.tmp` file in the
 destination directory. The workload runner, which also runs `--rate`, handles
-Ctrl-C and SIGTERM with a bounded drain and can publish an explicitly
+Ctrl-C and, from alpha.14, SIGTERM with a bounded drain and can publish an explicitly
 interrupted report; other signals and abrupt termination can still prevent
 publication. Its bounded evidence capture reports dropped records separately
 from aggregate counts and never claims a complete run after interruption.
@@ -166,7 +166,8 @@ status codes are in the report's bounded evidence records. The report's
 `max_ms` by up to one bucket (about 0.1%); the terminal summary clamps them to
 the maximum.
 
-Ctrl-C or SIGTERM during a `--rate` run drains in-flight requests, still prints
-a summary, and saves a report marked `interrupted: true`, which never passes.
+Ctrl-C during a `--rate` run, or SIGTERM from alpha.14, drains in-flight
+requests, still prints a summary, and saves a report marked `interrupted: true`,
+which never passes.
 SIGHUP ends the run at once with no summary and no report, and can leave a
 `.rusta-pitest-*.tmp` file in the destination directory.

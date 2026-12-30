@@ -276,7 +276,9 @@ fn configure_sleepapi(out: &mut impl Write) -> Result<Request, PromptError> {
         if input == "baseline" {
             Ok(None)
         } else {
-            Scenario::from_str(input, false).map(Some)
+            Scenario::from_str(input, false)
+                .map(Some)
+                .map_err(|_| "Enter one of the scenarios above.".into())
         }
     })?;
     let (default_delay, default_status) = scenario.map_or((400, 200), Scenario::defaults);
