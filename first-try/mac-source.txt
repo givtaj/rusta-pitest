@@ -1,0 +1,10 @@
+xcode-select --install  # guess
+CLICK: "Install", then "Agree" in the macOS window, and wait until it is done  # guess
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh  # guess
+1  # guess
+. "$HOME/.cargo/env"  # guess
+git clone https://github.com/givtaj/rusta-pitest.git  # guess
+cd rusta-pitest  # guess
+cargo run --locked -- demo
+cargo run --locked -- demo --expect-status 204
+echo $?  # guess

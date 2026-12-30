@@ -1,0 +1,10 @@
+sudo apt update  # guess
+sudo apt install -y build-essential curl git  # guess
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh  # guess
+1  # guess
+. "$HOME/.cargo/env"  # guess
+cargo install --locked --git https://github.com/givtaj/rusta-pitest.git --tag v0.1.0-alpha.14 rusta-pitest
+rusta-pitest --version
+rusta-pitest demo
+rusta-pitest demo --expect-status 204
+echo $?  # guess

@@ -1,0 +1,11 @@
+curl -fLO https://github.com/givtaj/rusta-pitest/releases/download/v0.1.0-alpha.14/rusta-pitest-v0.1.0-alpha.14-aarch64-apple-darwin.tar.gz  # guess
+curl -fLO https://github.com/givtaj/rusta-pitest/releases/download/v0.1.0-alpha.14/SHA256SUMS  # guess
+shasum -a 256 rusta-pitest-v0.1.0-alpha.14-aarch64-apple-darwin.tar.gz
+cat SHA256SUMS  # guess
+tar -xzf rusta-pitest-v0.1.0-alpha.14-aarch64-apple-darwin.tar.gz  # guess
+cd rusta-pitest-v0.1.0-alpha.14-aarch64-apple-darwin  # guess
+./rusta-pitest --version
+./rusta-pitest --help
+./rusta-pitest demo
+./rusta-pitest demo --expect-status 204  # guess
+echo $?  # guess

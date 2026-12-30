@@ -1,0 +1,6 @@
+sudo apt update  # guess
+sudo apt install -y docker.io  # guess
+docker run --rm ghcr.io/givtaj/rusta-pitest:latest demo
+sudo docker run --rm ghcr.io/givtaj/rusta-pitest:latest demo  # guess
+sudo docker run --rm ghcr.io/givtaj/rusta-pitest:latest demo --expect-status 204  # guess
+echo $?  # guess

@@ -1,0 +1,22 @@
+CLICK: https://github.com/givtaj/rusta-pitest, link "alpha.10 or later archive"
+CLICK: link "GitHub Releases"
+CLICK: "Assets" under "v0.1.0-alpha.14 — Verdict first and clean stops" (the list is folded shut)  # guess
+CLICK: rusta-pitest-v0.1.0-alpha.14-aarch64-apple-darwin.tar.gz
+CLICK: SHA256SUMS
+CLICK: "Allow", if Safari asks about downloads from github.com  # guess
+CLICK: open the Terminal app  # guess
+cd ~/Downloads  # guess
+CLICK: "Allow", if macOS asks whether Terminal may open the Downloads folder  # guess
+shasum -a 256 rusta-pitest-v0.1.0-alpha.14-aarch64-apple-darwin.tar.gz
+cat SHA256SUMS  # guess
+CLICK: double-click rusta-pitest-v0.1.0-alpha.14-aarch64-apple-darwin.tar.gz in Finder, Downloads  # guess
+cd rusta-pitest-v0.1.0-alpha.14-aarch64-apple-darwin  # guess
+./rusta-pitest --version
+CLICK: "Done" in the macOS warning, if one comes  # guess
+CLICK: System Settings, Privacy & Security, "Open Anyway" next to rusta-pitest  # guess
+./rusta-pitest --version  # guess
+CLICK: "Open Anyway" in the macOS window, then the Mac password  # guess
+./rusta-pitest --help
+./rusta-pitest demo
+./rusta-pitest demo --expect-status 204  # guess
+echo $?  # guess

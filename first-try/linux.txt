@@ -1,0 +1,11 @@
+wget https://github.com/givtaj/rusta-pitest/releases/download/v0.1.0-alpha.14/rusta-pitest-v0.1.0-alpha.14-x86_64-unknown-linux-gnu.tar.gz  # guess
+wget https://github.com/givtaj/rusta-pitest/releases/download/v0.1.0-alpha.14/SHA256SUMS  # guess
+sha256sum rusta-pitest-v0.1.0-alpha.14-x86_64-unknown-linux-gnu.tar.gz
+cat SHA256SUMS  # guess
+tar -xzf rusta-pitest-v0.1.0-alpha.14-x86_64-unknown-linux-gnu.tar.gz  # guess
+cd rusta-pitest-v0.1.0-alpha.14-x86_64-unknown-linux-gnu  # guess
+./rusta-pitest --version
+./rusta-pitest --help
+./rusta-pitest demo
+./rusta-pitest demo --expect-status 204  # guess
+echo $?  # guess
