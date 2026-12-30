@@ -18,7 +18,11 @@ let words = arguments[2]
 for line in lines.reversed() {
     guard let range = line.string.range(of: words), let box = try line.boundingBox(for: range)?.boundingBox else { continue }
     let screen = CGDisplayBounds(CGMainDisplayID())
-    let point = CGPoint(x: box.midX * screen.width, y: (1 - box.midY) * screen.height)
+    var point = CGPoint(x: box.midX * screen.width, y: (1 - box.midY) * screen.height)
+    // Two buttons side by side can come as one line, as in "CancelAllow". Then the last word stands at the line's right end.
+    if line.string != words, line.string.hasSuffix(words), let whole = try line.boundingBox(for: line.string.startIndex..<line.string.endIndex)?.boundingBox {
+        point.x = whole.maxX * screen.width - whole.height * screen.height
+    }
     print("\(words): at \(Int(point.x)), \(Int(point.y)) of \(Int(screen.width)), \(Int(screen.height))")
     if arguments.last == "click" {
         for type in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {

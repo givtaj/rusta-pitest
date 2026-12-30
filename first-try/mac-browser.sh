@@ -30,15 +30,23 @@ in_terminal() {
   echo "---"
 }
 
+# What the part of macOS that checks programs wrote since a time: wrote WHAT TIME
+wrote() {
+  echo "--- macOS on $1"
+  limit 100 log show --start "$2" --info --style compact --predicate 'process == "syspolicyd" || sender == "AppleSystemPolicy"' 2>/dev/null |
+    grep -E 'GK |assess|rompt|quarantine|Gatekeeper|olicy (scan|eval)|not allow|override' | cut -c1-260 | head -25
+  echo "---"
+}
+
 # Steps 14 to 22, in the unpacked folder.
 start_it() {
   marks rusta-pitest
   step "14. The program in Terminal"
-  in_terminal "./rusta-pitest --version"
-  screen terminal
+  from=$(date '+%F %T'); in_terminal "./rusta-pitest --version"
+  screen terminal; wrote "the start in Terminal" "$from"
   step "14 again, with a double click on the program"
-  limit 120 open ./rusta-pitest & opening=$!
-  sleep 15; screen double-click
+  from=$(date '+%F %T'); limit 120 open ./rusta-pitest & opening=$!
+  sleep 15; screen double-click; wrote "the double click" "$from"
   press double-click Done 5
   wait "$opening"; echo "(the double click ended with $?)"
   step "16. System Settings, Privacy & Security"
@@ -55,7 +63,7 @@ start_it() {
 step "The machine"
 echo "macOS $(sw_vers -productVersion), $(uname -m), Safari $(defaults read /Applications/Safari.app/Contents/Info CFBundleShortVersionString 2>&1)"
 echo "Gatekeeper: $(spctl --status 2>&1)"
-echo "$(csrutil status 2>&1 | head -1)"
+echo "$(csrutil status 2>&1 | head -1)"; sysctl -a 2>/dev/null | grep -i 'mac\.asp' | head -8
 sudo tccutil reset DeveloperTool # a new Mac trusts no terminal more than others
 swiftc "$kit/words.swift" -o /tmp/words || exit 1
 
@@ -94,6 +102,4 @@ for line in "PASS — GET /health returned 200 (expected 200)" "FAIL — GET /he
   grep -qF -- "$line" "$pictures/terminal.txt" && echo "RESULT: came: $line" || echo "RESULT: DID NOT COME: $line"
 done
 
-step "What macOS wrote about it"
-limit 150 log show --last 20m --style compact --predicate 'process == "syspolicyd"' 2>/dev/null | grep -i 'rusta' | cut -c1-300 | tail -12
 exit 0

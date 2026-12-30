@@ -31,7 +31,7 @@ jobs:
           WAY: ${{ matrix.way }}
 
   mac:
-    name: macOS 26, four ways
+    name: macOS 26
     if: contains(github.event.head_commit.message, 'Mac')
     runs-on: macos-26
     timeout-minutes: 75
@@ -44,15 +44,15 @@ jobs:
         timeout-minutes: 18
         run: bash "$RUNNER_TEMP/kit/mac-browser.sh" "$RUNNER_TEMP/kit" "$RUNNER_TEMP/pictures"
       - name: The download with curl
-        if: always()
+        if: always() && contains(github.event.head_commit.message, 'four ways')
         timeout-minutes: 5
         run: bash "$RUNNER_TEMP/kit/mac.sh" "$RUNNER_TEMP/kit" mac-curl
       - name: The source checkout
-        if: always()
+        if: always() && contains(github.event.head_commit.message, 'four ways')
         timeout-minutes: 20
         run: bash "$RUNNER_TEMP/kit/mac.sh" "$RUNNER_TEMP/kit" mac-source
       - name: cargo install
-        if: always()
+        if: always() && contains(github.event.head_commit.message, 'four ways')
         timeout-minutes: 25
         run: bash "$RUNNER_TEMP/kit/mac.sh" "$RUNNER_TEMP/kit" mac-cargo-install
       - name: Keep the pictures
